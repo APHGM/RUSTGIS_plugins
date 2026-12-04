@@ -1201,7 +1201,7 @@ def _write_kml(features, kml_path, layer_name="export"):
         raise RuntimeError(f"KML file was written but is empty: {kml_path}")
 
     _log(f"KML written: {written} features, {size} bytes → {kml_path}")
-    return written
+    return written, content
 
 
 def _write_to_file(features, path, layer_name=None):
@@ -1218,11 +1218,13 @@ def _write_to_file(features, path, layer_name=None):
 
     # KML/KMZ handled without fiona (more reliable)
     if ext in (".kml", ".kmz"):
-        kml_path = path if ext == ".kml" else path[:-4] + "_tmp.kml"
-        n = _write_kml(features, kml_path, layer_name)
+        stem = os.path.splitext(path)[0]
+        kml_path = path if ext == ".kml" else stem + "_tmp.kml"
+        n, kml_content = _write_kml(features, kml_path, layer_name)
         if ext == ".kmz":
+            # Write KML content directly into the zip (avoids temp-file locking on Windows)
             with zipfile.ZipFile(path, "w", zipfile.ZIP_DEFLATED) as zf:
-                zf.write(kml_path, layer_name + ".kml")
+                zf.writestr(layer_name + ".kml", kml_content.encode("utf-8"))
             os.remove(kml_path)
         return n, "KML" if ext == ".kml" else "KMZ"
 
@@ -1255,7 +1257,10 @@ def _write_to_file(features, path, layer_name=None):
     schema = {"geometry": gtype, "properties": {k: prop_types[k] for k in keys}}
 
     written = 0
-    with fiona.open(path, "w", driver=driver, schema=schema, crs=_fiona_crs()) as dst:
+    open_kwargs = {"driver": driver, "schema": schema, "crs": _fiona_crs()}
+    if driver == "GPKG":
+        open_kwargs["layer"] = layer_name
+    with fiona.open(path, "w", **open_kwargs) as dst:
         for feat in features:
             geom = feat.get("geometry")
             if not geom:
@@ -1315,32 +1320,6 @@ EXPORT_FILTERS = [
     ("All files",       "*.*"),
 ]
 
-
-def handle_export_layer(req):
-    params = req.get("params") or {}
-    all_layers = _call("host.layers", {}) or []
-    target = _get_target_layer(all_layers, params)
-
-    _log(f"Loading '{target['name']}' for export …")
-    fc = _call("host.features", {"layer": target["id"]}) or {}
-    features = (fc.get("features") or [])
-    if not features:
-        raise RuntimeError("No features to export.")
-
-    path = params.get("path") or _save_dialog(
-        "Export Layer As",
-        target["name"] + ".gpkg",
-        EXPORT_FILTERS,
-    )
-    if not path:
-        raise RuntimeError("Export cancelled.")
-
-    written, driver = _write_to_file(features, path)
-    basename = os.path.basename(path)
-    msg = f"Exported: {basename}  ({written} features, {driver})"
-    _notify(msg)
-    _log(f"Saved to {path}")
-    return {"panel": {"items": {"action-status": {"text": msg}}}}
 
 
 def handle_save_original(req):
@@ -2606,7 +2585,6 @@ HANDLERS = {
     "merge-layers":      handle_merge_layers,
     "export-dxf":        handle_export_dxf,
     "load-basemap":      handle_load_basemap,
-    "export-layer":      handle_export_layer,
     "save-original":     handle_save_original,
     "export-table":      handle_export_table,
     "check-containment": handle_check_containment,

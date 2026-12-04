@@ -1,7 +1,7 @@
 {
   "id": "geocentroid-gis-tools",
   "name": "GIS Tools",
-  "version": "1.9.9",
+  "version": "2.0.0",
   "description": "EPSG projection, layer merge, DXF/CSV/GeoPackage/SHP/KML export, save to original file, basemap loader, containment check, donut fix, IFC loader, add points, buffer points by area.",
   "author": "Arun Prashad",
   "homepage": "https://geocentroid.ai",
@@ -44,13 +44,6 @@
       "help": "Export selected (or all) vector layers to a DXF file. Run with {\"epsg\": 27700} to set the output projection. A save dialog will appear.",
       "icon": "stats",
       "params": "{\"epsg\"?: \"EPSG code for output coordinates\", \"path\"?: \"output .dxf file path\", \"label_field\"?: \"attribute to use as label\"}"
-    },
-    {
-      "id": "export-layer",
-      "label": "Export",
-      "help": "Export the active layer to a new file. A save dialog lets you choose the format by extension: .gpkg (GeoPackage), .shp (Shapefile), .geojson, .kml, .kmz. Coordinates are saved as WGS84.",
-      "icon": "stats",
-      "params": "{\"layer\"?: \"layer name or id (default: active/selected)\", \"path\"?: \"output file path\"}"
     },
     {
       "id": "save-original",
@@ -184,12 +177,6 @@
         "id": "dxf-btn",
         "command": "export-dxf",
         "label": "Export DXF"
-      },
-      {
-        "kind": "button",
-        "id": "export-layer-btn",
-        "command": "export-layer",
-        "label": "Export Layer  (GPKG / SHP / GeoJSON / KMZ)"
       },
       {
         "kind": "button",
