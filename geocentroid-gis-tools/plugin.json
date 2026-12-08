@@ -1,7 +1,7 @@
 {
   "id": "geocentroid-gis-tools",
   "name": "GIS Tools",
-  "version": "2.0.0",
+  "version": "2.0.1",
   "description": "EPSG projection, layer merge, DXF/CSV/GeoPackage/SHP/KML export, save to original file, basemap loader, containment check, donut fix, IFC loader, add points, buffer points by area.",
   "author": "Arun Prashad",
   "homepage": "https://geocentroid.ai",
@@ -144,6 +144,31 @@
       "params": "{}"
     }
   ],
+  "tab": {
+    "label": "GIS Tools",
+    "groups": [
+      {
+        "label": "Projection",
+        "items": ["set-projection"]
+      },
+      {
+        "label": "Export",
+        "items": ["export-dxf", "save-original", "export-table"]
+      },
+      {
+        "label": "Load",
+        "items": ["load-basemap", "load-ifc", "add-points"]
+      },
+      {
+        "label": "Analysis",
+        "items": ["merge-layers", "buffer-points", "check-containment", "fix-donuts"]
+      },
+      {
+        "label": "Navigate",
+        "items": ["feature-first", "feature-prev", "feature-next", "feature-last", "feature-selected"]
+      }
+    ]
+  },
   "panel": {
     "title": "GIS Tools",
     "icon": "stats",
