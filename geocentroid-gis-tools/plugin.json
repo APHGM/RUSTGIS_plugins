@@ -130,13 +130,6 @@
       "params": "{\"epsg\"?: \"EPSG code for the input coordinates (default: prompted, usually 4326 for WGS84 lat/lon)\"}"
     },
     {
-      "id": "map-view",
-      "label": "Map View",
-      "help": "Open a floating map window centred on the selected feature (or current map view). Shows OpenStreetMap tiles with buttons to open in Google Maps or Google Earth.",
-      "icon": "zoom_full",
-      "params": "{}"
-    },
-    {
       "id": "debug-select",
       "label": "Debug",
       "help": "Test all known selection API calls and log results. Run once to find the working API — check RustGIS console/log for results.",
@@ -173,10 +166,6 @@
       {
         "label": "Navigate",
         "items": ["feature-first", "feature-prev", "feature-next", "feature-last", "feature-selected"]
-      },
-      {
-        "label": "View",
-        "items": ["map-view"]
       }
     ]
   },
@@ -303,12 +292,6 @@
         "id": "nav-selected-btn",
         "command": "feature-selected",
         "label": "☆  Navigate Selected"
-      },
-      {
-        "kind": "button",
-        "id": "map-view-btn",
-        "command": "map-view",
-        "label": "🗺  Open Map View"
       },
       {
         "kind": "text",
