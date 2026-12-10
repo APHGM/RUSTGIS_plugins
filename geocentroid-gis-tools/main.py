@@ -2578,6 +2578,148 @@ def handle_add_points(req):
 
 
 # ---------------------------------------------------------------------------
+# Map View
+# ---------------------------------------------------------------------------
+
+def _geom_centroid(gtype, coords):
+    """Return (lat, lon) from a GeoJSON geometry. Coordinates are WGS84 lon/lat."""
+    try:
+        if gtype == "Point":
+            return coords[1], coords[0]
+        elif gtype in ("LineString", "MultiPoint"):
+            lons = [p[0] for p in coords]
+            lats = [p[1] for p in coords]
+            return sum(lats) / len(lats), sum(lons) / len(lons)
+        elif gtype == "MultiLineString":
+            pts = [p for line in coords for p in line]
+            lons = [p[0] for p in pts]
+            lats = [p[1] for p in pts]
+            return sum(lats) / len(lats), sum(lons) / len(lons)
+        elif gtype == "Polygon":
+            ring = coords[0]
+            lons = [p[0] for p in ring]
+            lats = [p[1] for p in ring]
+            return sum(lats) / len(lats), sum(lons) / len(lons)
+        elif gtype == "MultiPolygon":
+            ring = coords[0][0]
+            lons = [p[0] for p in ring]
+            lats = [p[1] for p in ring]
+            return sum(lats) / len(lats), sum(lons) / len(lons)
+    except Exception:
+        pass
+    return None
+
+
+def _map_coords():
+    """Return (lat, lon) in WGS84: selected feature centroid → map view centre → London."""
+    # 1. Try active/selected layer's first feature
+    try:
+        all_layers = _call("host.layers", {}) or []
+        vector = [l for l in all_layers if not l.get("raster")]
+        for layer in vector:
+            if layer.get("selected") or layer.get("active"):
+                fc = _call("host.features", {"layer": layer["id"]}) or {}
+                for feat in (fc.get("features") or []):
+                    geom = feat.get("geometry") or {}
+                    pt = _geom_centroid(geom.get("type", ""), geom.get("coordinates"))
+                    if pt:
+                        return pt
+    except Exception:
+        pass
+
+    # 2. Fall back to map view centre (may be in projected CRS — reproject)
+    try:
+        view = _call("host.view", {}) or {}
+        center = view.get("center") or {}
+        x = center.get("lon") or center.get("lng") or center.get("x")
+        y = center.get("lat") or center.get("y")
+        if x is not None and y is not None:
+            x, y = float(x), float(y)
+            proj = str(view.get("projection") or view.get("crs") or "EPSG:4326")
+            if "4326" not in proj and x != 0.0:
+                from pyproj import Transformer
+                t = Transformer.from_crs(proj, "EPSG:4326", always_xy=True)
+                x, y = t.transform(x, y)
+            return y, x
+    except Exception:
+        pass
+
+    return 51.5074, -0.1278  # London fallback
+
+
+_MAP_HTML = """\
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>Map View</title>
+<link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css"/>
+<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+<style>
+  *{{margin:0;padding:0;box-sizing:border-box}}
+  body{{display:flex;flex-direction:column;height:100vh;background:#1e1e2e;font-family:'Segoe UI',sans-serif}}
+  .bar{{display:flex;align-items:center;gap:8px;padding:7px 12px;background:#181825;flex-shrink:0;border-bottom:1px solid #313244}}
+  .coord{{font-size:12px;color:#89b4fa;font-family:monospace;margin-right:4px}}
+  .sep{{width:1px;height:18px;background:#45475a}}
+  button{{padding:5px 13px;border:1px solid #45475a;border-radius:4px;background:#313244;color:#cdd6f4;cursor:pointer;font-size:12px}}
+  button:hover{{background:#45475a}}
+  #map{{flex:1}}
+</style>
+</head>
+<body>
+<div class="bar">
+  <span class="coord">LAT_VAL, LON_VAL</span>
+  <div class="sep"></div>
+  <button onclick="window.open('https://www.google.com/maps/@LAT_VAL,LON_VAL,17z','_blank')">Google Maps</button>
+  <button onclick="window.open('https://earth.google.com/web/@LAT_VAL,LON_VAL,0a,500d','_blank')">Google Earth</button>
+  <button onclick="window.open('https://www.openstreetmap.org/?mlat=LAT_VAL&mlon=LON_VAL#map=17/LAT_VAL/LON_VAL','_blank')">OSM (browser)</button>
+</div>
+<div id="map"></div>
+<script>
+  var lat=LAT_VAL, lon=LON_VAL;
+  var map=L.map('map').setView([lat,lon],17);
+  L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png',{maxZoom:19,attribution:'\\u00a9 OpenStreetMap'}).addTo(map);
+  L.marker([lat,lon]).addTo(map).bindPopup('LAT_VAL, LON_VAL').openPopup();
+</script>
+</body>
+</html>
+"""
+
+
+def handle_map_view(req):
+    import tempfile, subprocess
+
+    lat, lon = _map_coords()
+    lat6, lon6 = f"{lat:.6f}", f"{lon:.6f}"
+
+    html = _MAP_HTML.replace("LAT_VAL", lat6).replace("LON_VAL", lon6)
+
+    tmp = tempfile.NamedTemporaryFile(
+        suffix=".html", delete=False, mode="w", encoding="utf-8", prefix="gc_mapview_"
+    )
+    tmp.write(html)
+    tmp_path = tmp.name.replace("\\", "/")
+    tmp.close()
+
+    script = (
+        f"import webview, os\n"
+        f"w = webview.create_window('Map View  {lat6}, {lon6}',"
+        f" 'file:///{tmp_path}', width=920, height=640, resizable=True)\n"
+        f"webview.start()\n"
+        f"try: os.unlink(r'{tmp.name}')\nexcept: pass\n"
+    )
+
+    kwargs = {}
+    if sys.platform == "win32":
+        kwargs["creationflags"] = 0x08000000  # CREATE_NO_WINDOW
+    subprocess.Popen([sys.executable, "-c", script], **kwargs)
+
+    msg = f"Map View opened  ({lat6}, {lon6})"
+    _notify(msg)
+    return {"panel": {"items": {"action-status": {"text": msg}}}}
+
+
+# ---------------------------------------------------------------------------
 # Entry point
 # ---------------------------------------------------------------------------
 HANDLERS = {
@@ -2599,6 +2741,7 @@ HANDLERS = {
     "add-points":        handle_add_points,
     "debug-select":      handle_debug_select,
     "panel-state":       handle_panel_state,
+    "map-view":          handle_map_view,
 }
 
 for line in sys.stdin:
