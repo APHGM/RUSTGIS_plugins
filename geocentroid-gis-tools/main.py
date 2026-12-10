@@ -2705,7 +2705,7 @@ def handle_map_view(req):
         f"import webview, os\n"
         f"w = webview.create_window('Map View  {lat6}, {lon6}',"
         f" 'file:///{tmp_path}', width=920, height=640, resizable=True)\n"
-        f"webview.start()\n"
+        f"webview.start(http_server=True)\n"
         f"try: os.unlink(r'{tmp.name}')\nexcept: pass\n"
     )
 
