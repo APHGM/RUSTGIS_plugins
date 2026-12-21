@@ -28,7 +28,7 @@ jobs:
       - name: Check sources and version
         id: meta
         run: |
-          python -c "import ast, os; d = os.environ['PLUGIN_DIR']; ast.parse(open(d + '/main.py', encoding='utf-8').read())"
+          python -c "import ast, glob, os; [ast.parse(open(f, encoding='utf-8').read(), f) for f in glob.glob(os.environ['PLUGIN_DIR'] + '/*.py')]"
           version=$(jq -r .version "$PLUGIN_DIR/plugin.json")
           if [[ "$GITHUB_REF_TYPE" == "tag" && "$GITHUB_REF_NAME" != "v$version" ]]; then
             echo "::error::Tag $GITHUB_REF_NAME does not match plugin.json version $version"

@@ -1,8 +1,8 @@
 {
   "id": "geocentroid-gis-tools",
   "name": "GIS Tools",
-  "version": "2.0.4",
-  "description": "EPSG projection, layer merge, DXF/CSV/GeoPackage/SHP/KML export, save to original file, basemap loader, containment check, donut fix, IFC loader, add points, buffer points by area.",
+  "version": "2.0.5",
+  "description": "EPSG projection, layer merge, DXF/CSV/GeoPackage/SHP/KML export, save to original file, basemap loader, containment check, donut fix, IFC loader, add points, buffer points by area, DJI drone data import.",
   "author": "Arun Prashad",
   "homepage": "https://geocentroid.ai",
   "license": "MIT",
@@ -123,6 +123,13 @@
       "params": "{}"
     },
     {
+      "id": "import-drone",
+      "label": "Drone",
+      "help": "Import a folder of raw DJI data: photo footprints, coverage per flight, flight path, photo centres and KML survey areas.",
+      "icon": "tile",
+      "params": "{\"folder\"?: \"raw data folder (a dialog opens if omitted)\"}"
+    },
+    {
       "id": "add-points",
       "label": "Points",
       "help": "Create a new point layer from coordinates. Paste lat/lon pairs manually (name, lat, lon — one per line) or load a CSV file. Auto-detects latitude/longitude columns; prompts if not found. Saves as GeoPackage and loads into RustGIS.",
@@ -157,7 +164,7 @@
       },
       {
         "label": "Load",
-        "items": ["load-basemap", "load-ifc", "add-points"]
+        "items": ["load-basemap", "load-ifc", "add-points", "import-drone"]
       },
       {
         "label": "Analysis",
@@ -234,6 +241,12 @@
         "id": "add-points-btn",
         "command": "add-points",
         "label": "Add Points  (manual or CSV)"
+      },
+      {
+        "kind": "button",
+        "id": "import-drone-btn",
+        "command": "import-drone",
+        "label": "Import Drone Data  (DJI folder)"
       },
 
       { "kind": "text", "id": "sep-analysis", "label": "── ANALYSIS ──", "text": "" },

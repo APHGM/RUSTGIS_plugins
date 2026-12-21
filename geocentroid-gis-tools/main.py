@@ -2578,6 +2578,46 @@ def handle_add_points(req):
 
 
 # ---------------------------------------------------------------------------
+# Drone data import
+# ---------------------------------------------------------------------------
+def handle_import_drone(req):
+    params = req.get("params") or {}
+    folder = params.get("folder")
+    if not folder:
+        import tkinter as tk
+        from tkinter import filedialog
+        root = tk.Tk(); root.withdraw(); root.attributes("-topmost", True)
+        folder = filedialog.askdirectory(title="Select the raw drone data folder")
+        root.destroy()
+    if not folder:
+        return {"panel": {"items": {"action-status": {"text": "Cancelled."}}}}
+
+    from drone_import import build_layers
+    _notify(f"Reading drone data in {os.path.basename(folder)} …")
+    layers, warnings = build_layers(folder, progress=_notify)
+    for warning in warnings:
+        _log(warning)
+    if not layers:
+        msg = "No DJI photos or KML areas found in that folder."
+        _notify(msg, error=True)
+        return {"panel": {"items": {"action-status": {"text": msg}}}}
+
+    for name, features in layers:
+        _call("host.addLayer", {"name": name,
+                                "geojson": {"type": "FeatureCollection", "features": features}})
+        try:
+            _call("layer.defineProjection", {"layer": name, "crs": "EPSG:4326"})
+        except Exception:
+            pass
+
+    msg = "Drone import: " + ", ".join(f"{len(f)} {n[6:]}" for n, f in layers)
+    if warnings:
+        msg += f" ({len(warnings)} warning(s), see plugin log)"
+    _notify(msg)
+    return {"panel": {"items": {"action-status": {"text": msg}}}}
+
+
+# ---------------------------------------------------------------------------
 # Entry point
 # ---------------------------------------------------------------------------
 HANDLERS = {
@@ -2597,6 +2637,7 @@ HANDLERS = {
     "load-ifc":          handle_load_ifc,
     "buffer-points":     handle_buffer_points,
     "add-points":        handle_add_points,
+    "import-drone":      handle_import_drone,
     "debug-select":      handle_debug_select,
     "panel-state":       handle_panel_state,
 }
