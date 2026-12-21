@@ -19,9 +19,9 @@ jobs:
     outputs:
       name: ${{ steps.meta.outputs.name }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
 
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v6
         with:
           python-version: '3.12'
 
@@ -42,7 +42,7 @@ jobs:
           cd "$PLUGIN_DIR"
           zip -r "../dist/${{ steps.meta.outputs.name }}.rgplugin" . -x '*__pycache__*' '*.pyc'
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v6
         with:
           name: ${{ steps.meta.outputs.name }}
           path: dist/*.rgplugin
@@ -55,7 +55,7 @@ jobs:
     permissions:
       contents: write
     steps:
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v7
         with:
           name: ${{ needs.build.outputs.name }}
           path: dist
