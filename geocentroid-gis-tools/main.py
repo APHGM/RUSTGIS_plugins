@@ -1713,754 +1713,96 @@ def handle_feature_selected(req):
 
 
 
-def _extract_ifc_footprints(ifc_path):
-    """
-    Extract building footprints from an IFC file using ifcopenshell.geom.
-    Returns list of GeoJSON Feature dicts with height_m, height_ft, floors,
-    base_z, top_z, elements, area_m2.  Dissolves by building.
-    """
-    import multiprocessing
-    import numpy as np
-    import ifcopenshell
-    import ifcopenshell.geom as ifc_geom
-    from shapely.geometry import Polygon, mapping as shapely_mapping
-    from shapely.ops import unary_union
-
-    FLOOR_M = 9.0 * 0.3048  # 9 ft per floor
-
-    f = ifcopenshell.open(ifc_path)
-    s = ifc_geom.settings()
-    s.set("use-world-coords", True)
-    it = ifc_geom.iterator(s, f, multiprocessing.cpu_count())
-
-    rows = []
-    bad = 0
-    if it.initialize():
-        while True:
-            sh = it.get()
-            v = np.array(sh.geometry.verts).reshape(-1, 3)
-            t = np.array(sh.geometry.faces).reshape(-1, 3)
-            try:
-                tris = [Polygon(v[i][:, :2]) for i in t]
-                tris = [p.buffer(0) for p in tris if p.area > 1e-9]
-                fp = unary_union(tris).buffer(0.001).buffer(-0.001) if tris else None
-            except Exception:
-                fp = None
-            if fp is None or fp.is_empty:
-                bad += 1
-            else:
-                e = f.by_id(sh.id)
-                zmin = float(v[:, 2].min())
-                zmax = float(v[:, 2].max())
-                rows.append({
-                    "geometry": fp,
-                    "base_z": round(zmin, 3),
-                    "top_z": round(zmax, 3),
-                    "height_m": round(zmax - zmin, 3),
-                    "name": getattr(e, "Name", None) or "",
-                    "ifc_guid": getattr(e, "GlobalId", None) or "",
-                })
-            if not it.next():
-                break
-
-    if not rows:
-        return [], 0, bad
-
-    # Dissolve overlapping footprints into building groups
-    polys = [r["geometry"] for r in rows]
-    all_union = unary_union(polys)
-    geom_list = list(all_union.geoms) if all_union.geom_type == "MultiPolygon" else [all_union]
-
-    features = []
-    for i, bldg_poly in enumerate(geom_list, 1):
-        members = [r for r in rows if bldg_poly.intersects(r["geometry"])]
-        if not members:
-            continue
-        h_max = max(r["height_m"] for r in members)
-        base = min(r["base_z"] for r in members)
-        top = max(r["top_z"] for r in members)
-        area = round(bldg_poly.area, 2)
-        floors = max(1, round(h_max / FLOOR_M))
-        props = {
-            "face_id": i,
-            "height_m": round(h_max, 3),
-            "height_ft": round(h_max / 0.3048, 2),
-            "floors": floors,
-            "base_z": round(base, 3),
-            "top_z": round(top, 3),
-            "elements": len(members),
-            "area_m2": area,
-        }
-        try:
-            geom = shapely_mapping(bldg_poly)
-        except Exception:
-            continue
-        features.append({
-            "type": "Feature",
-            "geometry": geom,
-            "properties": props,
-        })
-
-    # Sort by area descending, renumber
-    features.sort(key=lambda f: -(f["properties"]["area_m2"] or 0))
-    for idx, feat in enumerate(features, 1):
-        feat["properties"]["face_id"] = idx
-
-    return features, len(rows), bad
-
-
 def handle_load_ifc(req):
     global _last_epsg
     params = req.get("params") or {}
 
-    # 1 — pick IFC file
-    import tkinter as tk
-    from tkinter import filedialog
-    root = tk.Tk(); root.withdraw(); root.attributes("-topmost", True)
-    path = filedialog.askopenfilename(
-        title="Select IFC file",
-        filetypes=[("IFC files", "*.ifc"), ("All files", "*.*")],
-    )
-    root.destroy()
+    def done(text, error=False):
+        _notify(text, error=error)
+        return {"panel": {"items": {"action-status": {"text": text}}}}
+
+    path = params.get("path")
+    if not path:
+        import tkinter as tk
+        from tkinter import filedialog
+        root = tk.Tk(); root.withdraw(); root.attributes("-topmost", True)
+        path = filedialog.askopenfilename(
+            title="Select IFC file",
+            filetypes=[("IFC files", "*.ifc"), ("All files", "*.*")],
+        )
+        root.destroy()
     if not path:
         return {"panel": {"items": {"action-status": {"text": "Cancelled."}}}}
 
-    # 2 — ask EPSG (IFC has no CRS)
-    epsg = params.get("epsg")
-    if not epsg:
-        chosen = _ask_combobox(
-            "IFC Import — EPSG",
-            "IFC has no embedded CRS. Select the coordinate system:",
-            _epsg_choices(),
-            initial=_last_epsg or "EPSG:32643",
-        )
-        if not chosen:
-            return {"panel": {"items": {"action-status": {"text": "Cancelled."}}}}
-        epsg = chosen.split("—")[0].strip().replace("EPSG:", "").strip() if "—" in chosen else chosen.strip()
-    _last_epsg = str(epsg).strip()
-
     _notify(f"Processing IFC: {os.path.basename(path)} …")
-
-    # 3 — extract footprints
     try:
-        features, total_elements, bad = _extract_ifc_footprints(path)
+        from ifc_geobim import load_model, place_layers, to_wgs84, write_geopackage
+        data = load_model(path)
     except Exception as exc:
-        _notify(f"IFC extraction failed: {exc}", error=True)
-        return {"panel": {"items": {"action-status": {"text": f"Error: {exc}"}}}}
-
-    if not features:
-        _notify("No geometry found in IFC file.", error=True)
-        return {"panel": {"items": {"action-status": {"text": "No geometry found."}}}}
-
-    # 4 — save GPKG
-    stem = os.path.splitext(os.path.basename(path))[0]
-    gpkg_path = _save_dialog(
-        "Save as GeoPackage",
-        stem + "_buildings",
-        [("GeoPackage", "*.gpkg"), ("All files", "*.*")],
-    )
-    if not gpkg_path:
-        return {"panel": {"items": {"action-status": {"text": "Cancelled."}}}}
-    if not gpkg_path.lower().endswith(".gpkg"):
-        gpkg_path += ".gpkg"
-
-    written, _ = _write_to_file(features, gpkg_path, layer_name="buildings_lod1")
-
-    # 5 — load into RustGIS
-    layer_name = os.path.splitext(os.path.basename(gpkg_path))[0]
-    epsg_str = f"EPSG:{epsg}" if not str(epsg).upper().startswith("EPSG:") else str(epsg)
-    geojson_fc = {"type": "FeatureCollection", "features": features}
-    _call("host.addLayer", {"name": layer_name, "geojson": geojson_fc})
-    try:
-        _call("layer.defineProjection", {"layer": layer_name, "crs": epsg_str})
-    except Exception:
-        pass
-
-    msg = f"Loaded {written} buildings ({total_elements} IFC elements) → {layer_name}"
-    _notify(msg)
-    return {"panel": {"items": {"action-status": {"text": msg}}}}
-
-
-def handle_debug_select(req):
-    """Try every plausible selection API and report which ones work."""
-    layers = _call("host.layers", {}) or []
-    active = next((l for l in layers if not l.get("raster") and l.get("active")), None)
-    if not active:
-        _notify("No active layer.", error=True)
-        return {"panel": {"items": {"nav-status": {"text": "No active layer."}}}}
-
-    name = active["name"]
-    raw = _call("host.features", {"layer": name}) or {}
-    feats = raw.get("features", []) if isinstance(raw, dict) else []
-    if not feats:
-        _notify("No features.", error=True)
-        return {"panel": {"items": {"nav-status": {"text": "No features."}}}}
-
-    feat = feats[0]
-    feat_id = feat.get("id")
-
-    candidates = [
-        ("layer.selectFeatures",   {"layer": name, "indices": [0]}),
-        ("layer.selectFeatures",   {"layer": name, "features": [0]}),
-        ("layer.selectFeatures",   {"layer": name, "ids": [1]}),
-        ("layer.selectFeatures",   {"layer": name, "index": 0}),
-        ("layer.selectFeature",    {"layer": name, "index": 0}),
-        ("layer.selectFeature",    {"layer": name, "id": feat_id if feat_id is not None else 1}),
-        ("layer.select",           {"layer": name, "index": 0}),
-        ("layer.select",           {"layer": name, "indices": [0]}),
-        ("layer.select",           {"layer": name, "feature": 0}),
-        ("layer.setSelection",     {"layer": name, "indices": [0]}),
-        ("layer.setSelection",     {"layer": name, "ids": [1]}),
-        ("layer.highlightFeature", {"layer": name, "index": 0}),
-        ("feature.select",         {"layer": name, "index": 0}),
-        ("map.selectFeature",      {"layer": name, "index": 0}),
-        ("host.selectFeature",     {"layer": name, "index": 0}),
-    ]
-
-    results = []
-    for call_name, params in candidates:
-        try:
-            _call(call_name, params)
-            results.append(f"OK: {call_name} {list(params.keys())}")
-        except Exception as e:
-            results.append(f"ERR: {call_name} → {e}")
-
-    report = "\n".join(results)
-    desktop = os.path.join(os.path.expanduser("~"), "Desktop")
-    out_path = os.path.join(desktop, "gis_debug_select.txt")
-    with open(out_path, "w", encoding="utf-8") as f:
-        f.write(report + "\n")
-    _notify(f"Debug results saved to: {out_path}")
-    return {"panel": {"items": {"nav-status": {"text": f"Saved: {out_path}"}}}}
-
-
-# ---------------------------------------------------------------------------
-# Buffer Points by Area
-# ---------------------------------------------------------------------------
-
-_AREA_UNITS = {
-    "sq km":    1_000_000.0,
-    "sq m":     1.0,
-    "hectares": 10_000.0,
-    "acres":    4_046.856,
-}
-
-
-def _make_point_buffer(lon, lat, radius_m, is_geographic, n=72):
-    """Return a Polygon circle. Handles geographic (degrees) and projected (metres) CRS."""
-    import math
-    from shapely.geometry import Polygon
-    if is_geographic:
-        lat_r = math.radians(lat)
-        cos_lat = math.cos(lat_r)
-        deg_lat = 1.0 / 111_320.0
-        deg_lon = 1.0 / (111_320.0 * cos_lat) if cos_lat > 1e-9 else deg_lat
-        pts = []
-        for i in range(n):
-            a = 2 * math.pi * i / n
-            pts.append((lon + radius_m * math.sin(a) * deg_lon,
-                        lat + radius_m * math.cos(a) * deg_lat))
-        pts.append(pts[0])
-        return Polygon(pts)
-    else:
-        from shapely.geometry import Point
-        return Point(lon, lat).buffer(radius_m, resolution=n // 4)
-
-
-def _coords_are_geographic(features):
-    """Heuristic: if the first point's x is in [-180,180] and y in [-90,90] → geographic."""
-    for f in features[:5]:
-        geom = f.get("geometry") or {}
-        coords = geom.get("coordinates")
-        if not coords:
-            continue
-        # Point: [x, y]
-        if isinstance(coords[0], (int, float)):
-            x, y = coords[0], coords[1]
-        else:
-            x, y = coords[0][0], coords[0][1]
-        return -180 <= x <= 180 and -90 <= y <= 90
-    return True  # default assume geographic
-
-
-def _ask_buffer_dialog(layer_names, default_layer, numeric_cols, feature_names=None):
-    """Show Buffer Points dialog. Returns dict or None if cancelled.
-
-    feature_names: list of display names for each feature (for per-feature table).
-    """
-    import tkinter as tk
-    from tkinter import ttk, messagebox
-
-    result = {"ok": False}
-    feature_names = feature_names or []
-
-    root = tk.Tk()
-    root.title("Buffer Points by Area")
-    root.resizable(True, False)
-    root.attributes("-topmost", True)
-
-    tk.Label(root, text="Buffer Points by Area", font=("Segoe UI", 11, "bold")).pack(padx=16, pady=(14, 2))
-    tk.Label(root, text="Creates a circular polygon buffer sized to a target area.",
-             font=("Segoe UI", 9), fg="#555").pack(padx=16, pady=(0, 10))
-
-    # Layer
-    f0 = tk.Frame(root); f0.pack(padx=16, pady=3, fill="x")
-    tk.Label(f0, text="Point layer:", width=18, anchor="w", font=("Segoe UI", 9)).pack(side="left")
-    layer_var = tk.StringVar(value=default_layer or (layer_names[0] if layer_names else ""))
-    ttk.Combobox(f0, textvariable=layer_var, values=layer_names, state="readonly",
-                 width=30, font=("Segoe UI", 9)).pack(side="left")
-
-    # Mode radio
-    mode_var = tk.StringVar(value="per_feature" if feature_names else "fixed")
-    tk.Label(root, text="Buffer size:", font=("Segoe UI", 9, "bold"), anchor="w").pack(
-        padx=16, pady=(10, 2), fill="x")
-
-    # Fixed area row
-    f1 = tk.Frame(root); f1.pack(padx=28, pady=2, fill="x")
-    tk.Radiobutton(f1, text="Fixed area for all points:", variable=mode_var, value="fixed",
-                   font=("Segoe UI", 9)).pack(side="left")
-    fixed_var = tk.StringVar(value="4")
-    tk.Entry(f1, textvariable=fixed_var, width=8, font=("Segoe UI", 9)).pack(side="left", padx=(4, 4))
-    fixed_unit_var = tk.StringVar(value="sq km")
-    ttk.Combobox(f1, textvariable=fixed_unit_var, values=list(_AREA_UNITS.keys()),
-                 state="readonly", width=10, font=("Segoe UI", 9)).pack(side="left")
-
-    # Column row
-    f2 = tk.Frame(root); f2.pack(padx=28, pady=2, fill="x")
-    tk.Radiobutton(f2, text="From attribute column:", variable=mode_var, value="column",
-                   font=("Segoe UI", 9)).pack(side="left")
-    col_var = tk.StringVar(value=numeric_cols[0] if numeric_cols else "")
-    ttk.Combobox(f2, textvariable=col_var, values=numeric_cols, state="readonly",
-                 width=20, font=("Segoe UI", 9)).pack(side="left", padx=(4, 4))
-    col_unit_var = tk.StringVar(value="sq m")
-    ttk.Combobox(f2, textvariable=col_unit_var, values=list(_AREA_UNITS.keys()),
-                 state="readonly", width=10, font=("Segoe UI", 9)).pack(side="left")
-
-    # Per-feature table row
-    f_pf_radio = tk.Frame(root); f_pf_radio.pack(padx=28, pady=(2, 0), fill="x")
-    pf_unit_var = tk.StringVar(value="sq km")
-    tk.Radiobutton(f_pf_radio, text="Enter per-feature areas:", variable=mode_var,
-                   value="per_feature", font=("Segoe UI", 9)).pack(side="left")
-    ttk.Combobox(f_pf_radio, textvariable=pf_unit_var, values=list(_AREA_UNITS.keys()),
-                 state="readonly", width=10, font=("Segoe UI", 9)).pack(side="left", padx=(4, 0))
-
-    # Table of feature rows (name + editable area entry)
-    f_table = tk.Frame(root, relief="sunken", bd=1)
-    f_table.pack(padx=40, pady=(4, 0), fill="x")
-
-    # Header
-    hdr = tk.Frame(f_table, bg="#e0e0e0")
-    hdr.pack(fill="x")
-    tk.Label(hdr, text="Feature", width=24, anchor="w", font=("Segoe UI", 8, "bold"),
-             bg="#e0e0e0").pack(side="left", padx=(4, 0))
-    tk.Label(hdr, text="Area", width=10, anchor="w", font=("Segoe UI", 8, "bold"),
-             bg="#e0e0e0").pack(side="left")
-
-    pf_entries = []  # list of StringVar, one per feature
-    for name in feature_names:
-        row = tk.Frame(f_table)
-        row.pack(fill="x")
-        tk.Label(row, text=str(name)[:30], width=24, anchor="w",
-                 font=("Segoe UI", 9)).pack(side="left", padx=(4, 0))
-        var = tk.StringVar(value="")
-        tk.Entry(row, textvariable=var, width=10, font=("Segoe UI", 9)).pack(side="left", padx=(0, 4))
-        pf_entries.append(var)
-
-    if not feature_names:
-        tk.Label(f_table, text="(load a layer first)", font=("Segoe UI", 8), fg="#888").pack(pady=2)
-
-    # Output name
-    f3 = tk.Frame(root); f3.pack(padx=16, pady=(10, 4), fill="x")
-    tk.Label(f3, text="Output layer name:", width=18, anchor="w", font=("Segoe UI", 9)).pack(side="left")
-    out_var = tk.StringVar(value=(default_layer + "_buffer") if default_layer else "buffer")
-    tk.Entry(f3, textvariable=out_var, width=30, font=("Segoe UI", 9)).pack(side="left")
-
-    # Buttons
-    fb = tk.Frame(root); fb.pack(padx=16, pady=12, fill="x")
-
-    def on_ok():
-        mode = mode_var.get()
-        try:
-            if mode == "fixed":
-                float(fixed_var.get())
-            elif mode == "column":
-                if not col_var.get():
-                    messagebox.showerror("No column", "Select an attribute column.", parent=root)
-                    return
-            elif mode == "per_feature":
-                if not pf_entries:
-                    messagebox.showerror("No features", "No features to edit.", parent=root)
-                    return
-                for i, var in enumerate(pf_entries):
-                    v = var.get().strip()
-                    if not v:
-                        messagebox.showerror(
-                            "Missing value",
-                            f"Enter an area value for '{feature_names[i]}'.",
-                            parent=root,
-                        )
-                        return
-                    try:
-                        float(v)
-                    except ValueError:
-                        messagebox.showerror(
-                            "Invalid value",
-                            f"'{v}' is not a number for '{feature_names[i]}'.",
-                            parent=root,
-                        )
-                        return
-        except ValueError:
-            messagebox.showerror("Invalid", "Enter a valid number for area.", parent=root)
-            return
-
-        result.update({
-            "ok": True,
-            "layer": layer_var.get(),
-            "mode": mode,
-            "fixed_area": fixed_var.get(),
-            "fixed_unit": fixed_unit_var.get(),
-            "col": col_var.get(),
-            "col_unit": col_unit_var.get(),
-            "pf_areas": [v.get().strip() for v in pf_entries],
-            "pf_unit": pf_unit_var.get(),
-            "out_name": out_var.get().strip() or "buffer",
-        })
-        root.destroy()
-
-    def on_cancel():
-        root.destroy()
-
-    tk.Button(fb, text="OK", width=10, font=("Segoe UI", 9),
-              command=on_ok, default="active").pack(side="right", padx=(4, 0))
-    tk.Button(fb, text="Cancel", width=10, font=("Segoe UI", 9),
-              command=on_cancel).pack(side="right")
-
-    root.bind("<Return>", lambda e: on_ok())
-    root.bind("<Escape>", lambda e: on_cancel())
-    root.update_idletasks()
-    w, h = root.winfo_reqwidth(), root.winfo_reqheight()
-    sw, sh = root.winfo_screenwidth(), root.winfo_screenheight()
-    root.geometry(f"{w}x{h}+{(sw-w)//2}+{(sh-h)//2}")
-    root.mainloop()
-
-    return result if result["ok"] else None
-
-
-def handle_buffer_points(req):
-    import math
-    from shapely.geometry import mapping as shapely_mapping
-
-    # 1 — get available point layers
-    layers_info = _call("host.layers", {}) or []
-    point_layers = [l["name"] for l in layers_info if not l.get("raster")]
-    if not point_layers:
-        _notify("No vector layers loaded.", error=True)
-        return {"panel": {"items": {"action-status": {"text": "No layers loaded."}}}}
-
-    # Detect active layer for default
-    active = next((l["name"] for l in layers_info if not l.get("raster") and l.get("active")), point_layers[0])
-
-    # Fetch features of active layer to discover numeric columns and feature names
-    raw = _call("host.features", {"layer": active}) or {}
-    sample_features = raw.get("features", []) if isinstance(raw, dict) else []
-    numeric_cols = []
-    feature_names = []
-    if sample_features:
-        props0 = sample_features[0].get("properties") or {}
-        for k, v in props0.items():
-            try:
-                float(str(v).replace(",", "").strip())
-                numeric_cols.append(k)
-            except (ValueError, TypeError):
-                pass
-        # Build display names: prefer "name" / "label" / "id" column, else "Point N"
-        name_key = next((k for k in props0 if k.lower() in ("name", "label", "id", "site")), None)
-        for i, f in enumerate(sample_features, 1):
-            p = f.get("properties") or {}
-            feature_names.append(str(p.get(name_key, f"Point {i}")) if name_key else f"Point {i}")
-
-    # 2 — show dialog
-    cfg = _ask_buffer_dialog(point_layers, active, numeric_cols, feature_names)
-    if cfg is None:
-        return {"panel": {"items": {"action-status": {"text": "Cancelled."}}}}
-
-    layer_name = cfg["layer"]
-
-    # 3 — fetch all features of chosen layer (re-fetch if layer changed)
-    if layer_name != active:
-        raw = _call("host.features", {"layer": layer_name}) or {}
-    features_in = raw.get("features", []) if isinstance(raw, dict) else []
-    if not features_in:
-        _notify("Layer has no features.", error=True)
-        return {"panel": {"items": {"action-status": {"text": "No features."}}}}
-
-    is_geo = _coords_are_geographic(features_in)
-
-    # unit factor depends on mode
-    if cfg["mode"] == "fixed":
-        unit_factor = _AREA_UNITS.get(cfg["fixed_unit"], 1.0)
-    elif cfg["mode"] == "column":
-        unit_factor = _AREA_UNITS.get(cfg["col_unit"], 1.0)
-    else:  # per_feature
-        unit_factor = _AREA_UNITS.get(cfg["pf_unit"], 1.0)
-
-    # 4 — build buffer polygons
-    out_features = []
-    skipped = 0
-    for idx, feat in enumerate(features_in):
-        geom = feat.get("geometry") or {}
-        props = dict(feat.get("properties") or {})
-        coords = geom.get("coordinates")
-        if not coords:
-            skipped += 1; continue
-
-        gtype = geom.get("type", "")
-        if gtype == "Point":
-            lon, lat = coords[0], coords[1]
-        elif gtype == "MultiPoint":
-            lon, lat = coords[0][0], coords[0][1]
-        else:
-            skipped += 1; continue
-
-        # Determine area in m²
-        if cfg["mode"] == "fixed":
-            try:
-                area_m2 = float(cfg["fixed_area"]) * unit_factor
-            except ValueError:
-                skipped += 1; continue
-        elif cfg["mode"] == "column":
-            raw_val = props.get(cfg["col"], None)
-            try:
-                area_m2 = float(str(raw_val).replace(",", "").strip()) * unit_factor
-            except (ValueError, TypeError):
-                skipped += 1; continue
-        else:  # per_feature
-            pf_areas = cfg.get("pf_areas", [])
-            if idx >= len(pf_areas):
-                skipped += 1; continue
-            try:
-                area_m2 = float(pf_areas[idx]) * unit_factor
-            except (ValueError, TypeError):
-                skipped += 1; continue
-
-        radius_m = math.sqrt(area_m2 / math.pi)
-
-        try:
-            circle = _make_point_buffer(lon, lat, radius_m, is_geo)
-            circle_geom = shapely_mapping(circle)
-        except Exception as e:
-            _log(f"Buffer error for feature: {e}")
-            skipped += 1; continue
-
-        props["buffer_area_m2"] = round(area_m2, 3)
-        props["buffer_area_sqkm"] = round(area_m2 / 1_000_000, 6)
-        props["buffer_radius_m"] = round(radius_m, 3)
-        out_features.append({"type": "Feature", "geometry": circle_geom, "properties": props})
-
-    if not out_features:
-        _notify("No point features could be buffered.", error=True)
-        return {"panel": {"items": {"action-status": {"text": "No bufferable points."}}}}
-
-    # 5 — save GPKG
-    out_name = cfg["out_name"]
-    gpkg_path = _save_dialog(
-        "Save buffer layer as GeoPackage",
-        out_name,
-        [("GeoPackage", "*.gpkg"), ("All files", "*.*")],
-    )
-    if not gpkg_path:
-        return {"panel": {"items": {"action-status": {"text": "Cancelled."}}}}
-    if not gpkg_path.lower().endswith(".gpkg"):
-        gpkg_path += ".gpkg"
-
-    written, _ = _write_to_file(out_features, gpkg_path, layer_name=out_name)
-
-    # 6 — load into RustGIS (keep same CRS as input)
-    geojson_fc = {"type": "FeatureCollection", "features": out_features}
-    _call("host.addLayer", {"name": out_name, "geojson": geojson_fc})
-
-    # Try to copy CRS from source layer
-    try:
-        src_crs = _call("layer.crs", {"layer": layer_name})
-        if src_crs:
-            _call("layer.defineProjection", {"layer": out_name, "crs": src_crs})
-    except Exception:
-        pass
-
-    skip_msg = f" ({skipped} skipped)" if skipped else ""
-    msg = f"Buffered {written} points → {out_name}{skip_msg}"
-    _notify(msg)
-    return {"panel": {"items": {"action-status": {"text": msg}}}}
-
-
-# ---------------------------------------------------------------------------
-# Add Points
-# ---------------------------------------------------------------------------
-
-def _ask_add_points_dialog():
-    """Show a dialog: choose Manual entry OR CSV file.
-    Returns (mode, data) where:
-      mode="manual"  → data = list of raw text lines from the text box
-      mode="csv"     → data = (path:str, rows:list[dict])
-      mode=None      → cancelled
-    """
-    import tkinter as tk
-    from tkinter import ttk, filedialog, messagebox
-
-    result = {"mode": None, "lines": [], "csv_path": "", "csv_rows": []}
-
-    root = tk.Tk()
-    root.title("Add Points")
-    root.resizable(False, False)
-    root.attributes("-topmost", True)
-
-    # --- header ---
-    tk.Label(root, text="Add Points", font=("Segoe UI", 11, "bold")).pack(padx=16, pady=(14, 2))
-    tk.Label(
-        root,
-        text="Paste lat/lon pairs  OR  load a CSV file.\n"
-             "Manual format (one per line):  name, lat, lon  or  lat, lon",
-        font=("Segoe UI", 9), justify="left", fg="#444",
-    ).pack(padx=16, pady=(0, 8), anchor="w")
-
-    # --- text area ---
-    frame_txt = tk.LabelFrame(root, text="Manual entry", font=("Segoe UI", 9))
-    frame_txt.pack(padx=16, fill="x")
-    txt = tk.Text(frame_txt, width=52, height=10, font=("Consolas", 9))
-    txt.pack(padx=6, pady=6)
-    txt.insert("1.0", "# name, latitude, longitude\n# e.g.:\nSample 1, 12.84708054, 77.67642019\nSample 2, 12.84990186, 77.66265996\n")
-
-    # --- csv row ---
-    frame_csv = tk.Frame(root)
-    frame_csv.pack(padx=16, pady=(8, 0), fill="x")
-    csv_var = tk.StringVar(value="")
-    tk.Label(frame_csv, text="CSV file:", font=("Segoe UI", 9)).pack(side="left")
-    csv_entry = tk.Entry(frame_csv, textvariable=csv_var, width=36, state="readonly",
-                         font=("Segoe UI", 9), readonlybackground="#f0f0f0")
-    csv_entry.pack(side="left", padx=(4, 4))
-
-    def browse_csv():
-        p = filedialog.askopenfilename(
-            title="Select CSV file",
-            filetypes=[("CSV files", "*.csv"), ("All files", "*.*")],
-            parent=root,
+        return done(f"IFC could not be read: {exc}", error=True)
+
+    warnings = data["warnings"]
+    placement = data["placement"]
+    crs = str(params.get("epsg") or (placement or {}).get("crs") or "").strip()
+    if not crs:
+        chosen = _ask_combobox(
+            "IFC Import — CRS",
+            "The IFC does not name its coordinate system. Select it:",
+            _epsg_choices(),
+            initial=_last_epsg or "EPSG:27700",
         )
-        if p:
-            csv_var.set(p)
+        crs = chosen.split("—")[0].strip() if chosen else ""
+    if not crs:
+        return {"panel": {"items": {"action-status": {"text": "Cancelled."}}}}
+    if crs.isdigit():
+        crs = "EPSG:" + crs
+    _last_epsg = crs.replace("EPSG:", "")
 
-    tk.Button(frame_csv, text="Browse…", font=("Segoe UI", 9), command=browse_csv).pack(side="left")
+    try:
+        layers = place_layers(data, crs)
+        stem = os.path.splitext(os.path.basename(path))[0]
+        named = {f"{stem} outline": layers["outline"], f"{stem} elements": layers["elements"]}
+        map_layers = {name: to_wgs84(features, crs) for name, features in named.items()}
+    except Exception as exc:
+        return done(f"IFC could not be placed in {crs}: {exc}", error=True)
 
-    # --- buttons ---
-    frame_btn = tk.Frame(root)
-    frame_btn.pack(padx=16, pady=12, fill="x")
+    save = params.get("save")
+    if not save:
+        save = _save_dialog("Save as GeoPackage (Cancel to skip)", stem + "_geobim",
+                            [("GeoPackage", "*.gpkg"), ("All files", "*.*")])
+    if save and str(save).lower() != "none":
+        if not save.lower().endswith(".gpkg"):
+            save += ".gpkg"
+        try:
+            write_geopackage(save, named, crs)
+        except Exception as exc:
+            warnings.append(f"GeoPackage not saved: {exc}")
 
-    def on_ok():
-        csv_path = csv_var.get().strip()
-        if csv_path:
-            # CSV mode: parse and return rows
-            import csv as _csv
-            try:
-                with open(csv_path, newline="", encoding="utf-8-sig") as fh:
-                    reader = _csv.DictReader(fh)
-                    rows = [dict(r) for r in reader]
-                if not rows:
-                    messagebox.showerror("Empty CSV", "The CSV file has no data rows.", parent=root)
-                    return
-            except Exception as e:
-                messagebox.showerror("CSV Error", str(e), parent=root)
-                return
-            result["mode"] = "csv"
-            result["csv_path"] = csv_path
-            result["csv_rows"] = rows
-        else:
-            # Manual mode
-            raw_lines = [l for l in txt.get("1.0", "end").splitlines()
-                         if l.strip() and not l.strip().startswith("#")]
-            if not raw_lines:
-                messagebox.showerror("No data", "Enter at least one coordinate line.", parent=root)
-                return
-            result["mode"] = "manual"
-            result["lines"] = raw_lines
-        root.destroy()
+    for name, features in map_layers.items():
+        _call("host.addLayer", {"name": name,
+                                "geojson": {"type": "FeatureCollection", "features": features}})
+        try:
+            _call("layer.defineProjection", {"layer": name, "crs": "EPSG:4326"})
+        except Exception:
+            pass
 
-    def on_cancel():
-        root.destroy()
+    # Raise each element between its base and top; tilt the map to see it.
+    elements_layer = f"{stem} elements"
+    try:
+        _call("layer.extrusion", {"layer": elements_layer, "type": "field", "field": "height"})
+        _call("layer.extrusionBase", {"layer": elements_layer, "field": "base_height"})
+        _call("map.setPitch", {"pitch": 55})
+        _call("layer.zoomTo", {"layer": elements_layer})
+    except Exception as exc:
+        warnings.append(f"3D view not set: {exc}")
 
-    tk.Button(frame_btn, text="OK", width=10, font=("Segoe UI", 9),
-              command=on_ok, default="active").pack(side="right", padx=(4, 0))
-    tk.Button(frame_btn, text="Cancel", width=10, font=("Segoe UI", 9),
-              command=on_cancel).pack(side="right")
-
-    root.bind("<Return>", lambda e: on_ok())
-    root.bind("<Escape>", lambda e: on_cancel())
-    root.update_idletasks()
-    w, h = root.winfo_reqwidth(), root.winfo_reqheight()
-    sw, sh = root.winfo_screenwidth(), root.winfo_screenheight()
-    root.geometry(f"{w}x{h}+{(sw-w)//2}+{(sh-h)//2}")
-    root.mainloop()
-
-    return result["mode"], result
-
-
-def _detect_latlon_cols(headers):
-    """Return (lat_col, lon_col) from a list of CSV header names, or (None, None)."""
-    lat_keys = {"lat", "latitude", "y", "northing", "ylat"}
-    lon_keys = {"lon", "lng", "longitude", "x", "easting", "xlon", "xlong"}
-    lat_col = next((h for h in headers if h.strip().lower() in lat_keys), None)
-    lon_col = next((h for h in headers if h.strip().lower() in lon_keys), None)
-    return lat_col, lon_col
-
-
-def _ask_col_picker(headers, title="Select columns"):
-    """Show two comboboxes to let user pick lat/lon column names. Returns (lat_col, lon_col) or (None,None)."""
-    import tkinter as tk
-    from tkinter import ttk
-    picked = {"lat": None, "lon": None}
-
-    root = tk.Tk()
-    root.title(title)
-    root.attributes("-topmost", True)
-    root.resizable(False, False)
-
-    tk.Label(root, text="Could not auto-detect lat/lon columns.\nPlease select them:",
-             font=("Segoe UI", 9), justify="left").pack(padx=16, pady=(12, 6), anchor="w")
-
-    for label, key in [("Latitude column:", "lat"), ("Longitude column:", "lon")]:
-        f = tk.Frame(root)
-        f.pack(padx=16, pady=3, fill="x")
-        tk.Label(f, text=label, width=20, anchor="w", font=("Segoe UI", 9)).pack(side="left")
-        cb = ttk.Combobox(f, values=headers, state="readonly", width=24, font=("Segoe UI", 9))
-        cb.pack(side="left")
-        if key == "lat":
-            lat_cb = cb
-        else:
-            lon_cb = cb
-
-    frame_btn = tk.Frame(root)
-    frame_btn.pack(padx=16, pady=10, fill="x")
-
-    def on_ok():
-        picked["lat"] = lat_cb.get() or None
-        picked["lon"] = lon_cb.get() or None
-        root.destroy()
-
-    def on_cancel():
-        root.destroy()
-
-    tk.Button(frame_btn, text="OK", width=10, font=("Segoe UI", 9),
-              command=on_ok, default="active").pack(side="right", padx=(4, 0))
-    tk.Button(frame_btn, text="Cancel", width=10, font=("Segoe UI", 9),
-              command=on_cancel).pack(side="right")
-
-    root.bind("<Return>", lambda e: on_ok())
-    root.bind("<Escape>", lambda e: on_cancel())
-    root.update_idletasks()
-    w, h = root.winfo_reqwidth(), root.winfo_reqheight()
-    sw, sh = root.winfo_screenwidth(), root.winfo_screenheight()
-    root.geometry(f"{w}x{h}+{(sw-w)//2}+{(sh-h)//2}")
-    root.mainloop()
-
-    return picked["lat"], picked["lon"]
+    for warning in warnings:
+        _log(warning)
+    source = placement["source"] if placement else "no georeference"
+    message = f"GeoBIM: {len(layers['elements'])} elements placed in {crs} from {source}"
+    if warnings:
+        message += f" — {warnings[0]}"
+    return done(message, error=not placement)
 
 
 def handle_add_points(req):

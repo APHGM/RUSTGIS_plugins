@@ -1,7 +1,7 @@
 {
   "id": "geocentroid-gis-tools",
   "name": "GIS Tools",
-  "version": "2.0.6",
+  "version": "2.1.0",
   "description": "EPSG projection, layer merge, DXF/CSV/GeoPackage/SHP/KML export, save to original file, basemap loader, containment check, donut fix, IFC loader, add points, buffer points by area, DJI drone data import.",
   "author": "Arun Prashad",
   "homepage": "https://geocentroid.ai",
@@ -111,9 +111,9 @@
     {
       "id": "load-ifc",
       "label": "IFC",
-      "help": "Select an IFC file, extract building footprints (LOD1), dissolve by building, save as GeoPackage and load into RustGIS. Use height_m for 2.5D extrusion.",
+      "help": "Load an IFC model, place it from its georeference and raise it in 3D: one footprint per element with storey and heights, plus the building outline.",
       "icon": "stats",
-      "params": "{\"epsg\"?: \"EPSG code for the IFC data (IFC has no CRS — default: prompted, e.g. 32643)\"}"
+      "params": "{\"path\"?: \"IFC file\", \"epsg\"?: \"EPSG code, if the IFC does not name one\", \"save\"?: \"output .gpkg path, or none\"}"
     },
     {
       "id": "buffer-points",
@@ -234,7 +234,7 @@
         "kind": "button",
         "id": "load-ifc-btn",
         "command": "load-ifc",
-        "label": "Load IFC  (buildings_lod1)"
+        "label": "Load IFC  (GeoBIM 3D)"
       },
       {
         "kind": "button",

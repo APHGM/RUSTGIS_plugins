@@ -36,6 +36,11 @@ jobs:
           fi
           echo "name=$PLUGIN_DIR-$version" >> "$GITHUB_OUTPUT"
 
+      - name: Test
+        run: |
+          pip install --quiet -r "$PLUGIN_DIR/requirements.txt"
+          python -m unittest discover -s tests -v
+
       - name: Package
         run: |
           mkdir dist
