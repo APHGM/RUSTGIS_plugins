@@ -1,0 +1,66 @@
+name: Build plugin
+
+on:
+  push:
+    branches: [master]
+    tags: ['v*']
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  PLUGIN_DIR: geocentroid-gis-tools
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    outputs:
+      name: ${{ steps.meta.outputs.name }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Check sources and version
+        id: meta
+        run: |
+          python -c "import ast, os; d = os.environ['PLUGIN_DIR']; ast.parse(open(d + '/main.py', encoding='utf-8').read())"
+          version=$(jq -r .version "$PLUGIN_DIR/plugin.json")
+          if [[ "$GITHUB_REF_TYPE" == "tag" && "$GITHUB_REF_NAME" != "v$version" ]]; then
+            echo "::error::Tag $GITHUB_REF_NAME does not match plugin.json version $version"
+            exit 1
+          fi
+          echo "name=$PLUGIN_DIR-$version" >> "$GITHUB_OUTPUT"
+
+      - name: Package
+        run: |
+          mkdir dist
+          cd "$PLUGIN_DIR"
+          zip -r "../dist/${{ steps.meta.outputs.name }}.rgplugin" . -x '*__pycache__*' '*.pyc'
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ steps.meta.outputs.name }}
+          path: dist/*.rgplugin
+          if-no-files-found: error
+
+  release:
+    if: github.ref_type == 'tag'
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: ${{ needs.build.outputs.name }}
+          path: dist
+
+      - name: Publish GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "$GITHUB_REF_NAME" dist/*.rgplugin --repo "$GITHUB_REPOSITORY" --generate-notes
