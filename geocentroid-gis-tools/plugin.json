@@ -1,7 +1,7 @@
 {
   "id": "geocentroid-gis-tools",
   "name": "GIS Tools",
-  "version": "2.0.5",
+  "version": "2.0.6",
   "description": "EPSG projection, layer merge, DXF/CSV/GeoPackage/SHP/KML export, save to original file, basemap loader, containment check, donut fix, IFC loader, add points, buffer points by area, DJI drone data import.",
   "author": "Arun Prashad",
   "homepage": "https://geocentroid.ai",
@@ -125,9 +125,9 @@
     {
       "id": "import-drone",
       "label": "Drone",
-      "help": "Import a folder of raw DJI data: photo footprints, coverage per flight, flight path, photo centres and KML survey areas.",
+      "help": "Import a folder of raw DJI data: photo footprints, coverage per flight, flight path, photo centres, KML survey areas and ground control points.",
       "icon": "tile",
-      "params": "{\"folder\"?: \"raw data folder (a dialog opens if omitted)\"}"
+      "params": "{\"folder\"?: \"raw data folder (a dialog opens if omitted)\", \"epsg\"?: \"CRS of the control points\"}"
     },
     {
       "id": "add-points",

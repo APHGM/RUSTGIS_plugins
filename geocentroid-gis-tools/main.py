@@ -2592,11 +2592,32 @@ def handle_import_drone(req):
     if not folder:
         return {"panel": {"items": {"action-status": {"text": "Cancelled."}}}}
 
-    from drone_import import build_layers
+    from drone_import import build_layers, control_features, read_control
     _notify(f"Reading drone data in {os.path.basename(folder)} …")
     layers, warnings = build_layers(folder, progress=_notify)
     for warning in warnings:
         _log(warning)
+    points, crs = read_control(folder)
+    if points:
+        crs = params.get("epsg") or crs
+        if not crs:
+            chosen = _ask_combobox(
+                "Ground control — CRS",
+                f"Select the coordinate system of the {len(points)} control points:",
+                _epsg_choices(),
+                initial=_last_epsg or "",
+            )
+            crs = chosen.split("—")[0].strip() if chosen else ""
+        if crs:
+            crs = str(crs).strip()
+            if crs.isdigit():
+                crs = "EPSG:" + crs
+            try:
+                layers.append(("Drone control points", control_features(points, crs)))
+            except Exception as exc:
+                warnings.append(f"Control points not loaded: {exc}")
+                _log(warnings[-1])
+
     if not layers:
         msg = "No DJI photos or KML areas found in that folder."
         _notify(msg, error=True)
