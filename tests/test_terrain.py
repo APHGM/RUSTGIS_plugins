@@ -49,6 +49,24 @@ class Terrain(unittest.TestCase):
                          [round(block, 2), round(block + 3, 2)])
         self.assertAlmostEqual(offset, 0.0, delta=1.0)
 
+    def test_tiles_are_combined(self):
+        import laspy
+        other = laspy.read(os.path.join(self.folder, "tile.laz"))
+        other.x = np.asarray(other.x) + 100
+        other.write(os.path.join(self.folder, "tile2.laz"))
+        tiles, bounds = terrain.find_tiles(self.folder)
+        grid = terrain.grid_ground(tiles, bounds, 1.0)
+        for x in (10.5, 110.5):
+            self.assertAlmostEqual(grid.at(E + x, N + 20.5), 1000 + 0.2 * 20.5, delta=0.01)
+
+    def test_viewer_from_saved_dem(self):
+        dem = os.path.join(self.folder, "site_dem.asc")
+        terrain.write_ascii(dem, self.grid, "EPSG:32643")
+        with open(terrain.viewer_from_dem(dem), encoding="utf-8") as handle:
+            page = handle.read()
+        self.assertNotIn("@T", page)
+        self.assertNotIn("http", page)
+
     def test_single_file(self):
         path = os.path.join(self.folder, "tile.laz")
         self.assertEqual(terrain.find_tiles(path)[0], [path])

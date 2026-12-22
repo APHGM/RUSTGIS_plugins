@@ -2,8 +2,11 @@
 
 Double-click it and pick the files, or run:
     RustGIS-Terrain <laz files or folder> [--buildings X.gpkg] [--epsg 32643]
+
+Give an earlier run's *_dem.asc in place of the tiles to make just the 3D page.
 """
 import argparse
+import os
 import sys
 import time
 
@@ -17,9 +20,9 @@ def pick():
     root = tk.Tk()
     root.withdraw()
     root.attributes("-topmost", True)
-    print("Select the LAS/LAZ tiles (Ctrl+A selects all) ...")
-    tiles = list(filedialog.askopenfilenames(title="Select the LAS/LAZ tiles",
-                                             filetypes=[("Point cloud", "*.laz *.las")]))
+    print("Select the LAS/LAZ tiles (Ctrl+A selects all), or a *_dem.asc to make only the 3D page ...")
+    tiles = list(filedialog.askopenfilenames(title="LAS/LAZ tiles, or a *_dem.asc",
+                                             filetypes=[("Point cloud or DEM", "*.laz *.las *.asc")]))
     buildings = ""
     if tiles:
         print("Select the buildings GeoPackage from Load IFC (Cancel for terrain only) ...")
@@ -27,6 +30,12 @@ def pick():
                                                filetypes=[("GeoPackage", "*.gpkg")])
     root.destroy()
     return tiles, buildings
+
+
+def show(page, interactive):
+    """Open the 3D page in the browser when the exe was double-clicked."""
+    if interactive:
+        os.startfile(page)
 
 
 def main():
@@ -46,16 +55,21 @@ def main():
             args.sources, args.buildings = pick()
         if not args.sources:
             print("Nothing selected.")
+        elif args.sources[0].lower().endswith(".asc"):
+            page = terrain.viewer_from_dem(args.sources[0], args.buildings)
+            print(f"\n3D page: {page}")
+            show(page, interactive)
         else:
             sources = args.sources[0] if len(args.sources) == 1 else args.sources
             crs = f"EPSG:{args.epsg}" if args.epsg.isdigit() else args.epsg
             started = time.time()
             result = terrain.make_terrain(sources, args.buildings, crs, args.cell, args.block,
                                           args.out, progress=lambda text: print(text, flush=True))
-            print(f"\nDone in {(time.time() - started) / 60:.1f} minutes.")
-            print(f"Terrain: {result['gpkg']}\nDEM:     {result['dem']}")
+            print(f"\nDone in {(time.time() - started) / 60:.1f} minutes. Tiles read: {result['tiles']}")
+            print(f"Terrain: {result['gpkg']}\nDEM:     {result['dem']}\n3D page: {result['viewer']}")
             print(terrain.notes(result))
             print("\nIn RustGIS, click Open Terrain and select the terrain .gpkg above.")
+            show(result["viewer"], interactive)
     except Exception as exc:
         print(f"\nFailed: {exc}")
         status = 1

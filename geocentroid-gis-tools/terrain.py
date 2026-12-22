@@ -11,6 +11,8 @@ import os
 
 import numpy as np
 
+from viewer import write_viewer
+
 _GROUND = 2
 _MAX_CELLS = 60_000_000
 _NODATA = -9999.0
@@ -186,7 +188,7 @@ def stand_on_blocks(features, grid, heights, side, datum):
 
 
 def make_terrain(sources, buildings="", crs="", cell=1.0, block=10.0, save=None, progress=print):
-    """Build the DEM, the 3D blocks and the lifted buildings, and write them.
+    """Build the DEM, 3D blocks, lifted buildings and 3D web page, and write them.
 
     `sources` is a LAZ file, a list of files or a folder. `buildings` is the
     GeoPackage from Load IFC, or empty for terrain only. `crs` is needed when
@@ -198,15 +200,8 @@ def make_terrain(sources, buildings="", crs="", cell=1.0, block=10.0, save=None,
     folder = first if os.path.isdir(first) else os.path.dirname(os.path.abspath(first))
     parts, source, bounds = [], "", None
     if buildings:
-        import fiona
-        source = next((n for n in fiona.listlayers(buildings) if n.endswith(" elements")), "")
-        if not source:
-            raise ValueError("That GeoPackage has no building elements layer")
-        with fiona.open(buildings, layer=source) as layer:
-            crs = crs or layer.crs.to_string()
-            x0, y0, x1, y1 = layer.bounds
-            parts = [{"type": "Feature", "properties": dict(f["properties"]),
-                      "geometry": dict(f["geometry"])} for f in layer]
+        source, parts, building_crs, (x0, y0, x1, y1) = read_buildings(buildings)
+        crs = crs or building_crs
         bounds = (x0 - 100, y0 - 100, x1 + 100, y1 + 100)
     crs = crs or folder_crs(folder)
     if not crs:
@@ -234,7 +229,44 @@ def make_terrain(sources, buildings="", crs="", cell=1.0, block=10.0, save=None,
     gpkg = save_geopackage(save, base + "_terrain.gpkg", layers, crs)
     dem = os.path.splitext(gpkg)[0] + "_dem.asc"
     write_ascii(dem, grid, crs)
-    return {"gpkg": gpkg, "dem": dem, "tiles": len(tiles), "offset": offset, "missing": missing}
+    page = os.path.splitext(gpkg)[0] + "_3d.html"
+    write_viewer(page, grid, parts, os.path.basename(base))
+    return {"gpkg": gpkg, "dem": dem, "viewer": page, "tiles": len(tiles),
+            "offset": offset, "missing": missing}
+
+
+def read_buildings(path):
+    """The element layer of a Load IFC GeoPackage: name, features, CRS, bounds."""
+    import fiona
+
+    name = next((n for n in fiona.listlayers(path) if n.endswith(" elements")), "")
+    if not name:
+        raise ValueError("That GeoPackage has no building elements layer")
+    with fiona.open(path, layer=name) as layer:
+        features = [{"type": "Feature", "properties": dict(f["properties"]),
+                     "geometry": dict(f["geometry"])} for f in layer]
+        return name, features, layer.crs.to_string(), layer.bounds
+
+
+def read_ascii(path):
+    """Read a DEM written by write_ascii."""
+    header = {}
+    with open(path, encoding="ascii") as handle:
+        for _ in range(6):
+            key, value = handle.readline().split()
+            header[key.lower()] = float(value)
+        z = np.loadtxt(handle, ndmin=2)
+    z[z == header["nodata_value"]] = np.nan
+    return Grid(z, header["xllcorner"], header["yllcorner"], header["cellsize"])
+
+
+def viewer_from_dem(dem, buildings=""):
+    """Make only the 3D page, from an earlier run's DEM. Takes seconds."""
+    parts = read_buildings(buildings)[1] if buildings else []
+    stem = os.path.splitext(dem)[0]
+    page = (stem[:-4] if stem.endswith("_dem") else stem) + "_3d.html"
+    write_viewer(page, read_ascii(dem), parts, os.path.basename(page)[:-len("_3d.html")])
+    return page
 
 
 def folder_crs(folder):

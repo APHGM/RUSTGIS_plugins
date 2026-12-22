@@ -2624,7 +2624,8 @@ def handle_load_terrain(req):
     except Exception as exc:
         return done(f"Terrain failed: {exc}", error=True)
 
-    message = f"Terrain from {result['tiles']} tiles. DEM saved as {os.path.basename(result['dem'])}."
+    message = (f"Terrain from {result['tiles']} tiles. DEM saved as {os.path.basename(result['dem'])}, "
+               f"3D page as {os.path.basename(result['viewer'])}.")
     return done(f"{message} {terrain.notes(result)}".strip())
 
 
@@ -2655,6 +2656,8 @@ def _show_terrain(gpkg):
         steps += [("layer.extrusion", {"layer": name, "type": "field", "field": "height"}),
                   ("layer.extrusionBase", {"layer": name, "base": 0} if name == "terrain blocks"
                    else {"layer": name, "field": "base_height"})]
+    steps.append(("layer.symbology", {"layer": "terrain blocks", "type": "graduated",
+                                      "field": "ground_elev_m", "classes": 12}))
     steps += [("layer.zoomTo", {"layer": "terrain blocks"}), ("map.setPitch", {"pitch": 60})]
     for command, arguments in steps:
         try:

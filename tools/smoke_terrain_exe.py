@@ -32,4 +32,9 @@ subprocess.run([exe, folder, "--buildings", buildings], check=True)
 output = os.path.join(folder, "model_terrain.gpkg")
 assert sorted(fiona.listlayers(output)) == ["model elements on terrain", "terrain blocks"]
 assert os.path.exists(os.path.join(folder, "model_terrain_dem.asc"))
+page = os.path.join(folder, "model_terrain_3d.html")
+assert os.path.getsize(page) > 5000
+os.remove(page)
+subprocess.run([exe, os.path.join(folder, "model_terrain_dem.asc"), "--buildings", buildings], check=True)
+assert os.path.exists(page)
 print("exe OK")
