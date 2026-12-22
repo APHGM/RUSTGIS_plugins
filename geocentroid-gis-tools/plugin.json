@@ -1,7 +1,7 @@
 {
   "id": "geocentroid-gis-tools",
   "name": "GIS Tools",
-  "version": "2.1.0",
+  "version": "2.2.0",
   "description": "EPSG projection, layer merge, DXF/CSV/GeoPackage/SHP/KML export, save to original file, basemap loader, containment check, donut fix, IFC loader, add points, buffer points by area, DJI drone data import.",
   "author": "Arun Prashad",
   "homepage": "https://geocentroid.ai",
@@ -123,6 +123,13 @@
       "params": "{}"
     },
     {
+      "id": "load-folder",
+      "label": "Folder",
+      "help": "Load every shapefile in a folder as one layer with a source_file field. Local coordinates near zero are drawn as true metres so tiles can be compared.",
+      "icon": "tile",
+      "params": "{\"folder\"?: \"folder of shapefiles\", \"epsg\"?: \"CRS for large coordinates without a .prj\"}"
+    },
+    {
       "id": "import-drone",
       "label": "Drone",
       "help": "Import a folder of raw DJI data: photo footprints, coverage per flight, flight path, photo centres, KML survey areas and ground control points.",
@@ -164,7 +171,7 @@
       },
       {
         "label": "Load",
-        "items": ["load-basemap", "load-ifc", "add-points", "import-drone"]
+        "items": ["load-basemap", "load-ifc", "load-folder", "add-points", "import-drone"]
       },
       {
         "label": "Analysis",
@@ -235,6 +242,12 @@
         "id": "load-ifc-btn",
         "command": "load-ifc",
         "label": "Load IFC  (GeoBIM 3D)"
+      },
+      {
+        "kind": "button",
+        "id": "load-folder-btn",
+        "command": "load-folder",
+        "label": "Load Folder  (all shapefiles)"
       },
       {
         "kind": "button",

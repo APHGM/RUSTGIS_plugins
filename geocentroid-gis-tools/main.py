@@ -14,6 +14,10 @@ import os
 import sys
 from datetime import datetime
 
+# A GDAL_DRIVER_PATH set for another GDAL (for example QGIS, to read ECW) makes
+# this plugin's own GDAL try to load those drivers, and reading files then fails.
+os.environ.pop("GDAL_DRIVER_PATH", None)
+
 
 # ---------------------------------------------------------------------------
 # EPSG tree shown in the panel
@@ -2502,6 +2506,66 @@ def handle_add_points(req):
 
 
 # ---------------------------------------------------------------------------
+# Load a folder of shapefiles
+# ---------------------------------------------------------------------------
+def handle_load_folder(req):
+    params = req.get("params") or {}
+
+    def done(text, error=False):
+        _notify(text, error=error)
+        return {"panel": {"items": {"action-status": {"text": text}}}}
+
+    folder = params.get("folder")
+    if not folder:
+        import tkinter as tk
+        from tkinter import filedialog
+        root = tk.Tk(); root.withdraw(); root.attributes("-topmost", True)
+        folder = filedialog.askdirectory(title="Select the folder of shapefiles")
+        root.destroy()
+    if not folder:
+        return {"panel": {"items": {"action-status": {"text": "Cancelled."}}}}
+
+    from folder_load import build_features, find_shapefiles, needs_crs, read_shapefiles
+    paths = find_shapefiles(folder)
+    if not paths:
+        return done("No shapefiles found in that folder.", error=True)
+    _notify(f"Reading {len(paths)} shapefiles …")
+    records, warnings = read_shapefiles(paths)
+
+    crs = str(params.get("epsg") or "").strip()
+    if not crs and needs_crs(records):
+        chosen = _ask_combobox("Load Folder — CRS",
+                               "Some files have no coordinate system. Select it:",
+                               _epsg_choices(), initial=_last_epsg or "")
+        crs = chosen.split("—")[0].strip() if chosen else ""
+    if crs.isdigit():
+        crs = "EPSG:" + crs
+    try:
+        features = build_features(records, crs or None)
+    except Exception as exc:
+        return done(f"Could not place the shapefiles: {exc}", error=True)
+    if not features:
+        return done("Nothing to load from those shapefiles.", error=True)
+
+    name = os.path.basename(os.path.normpath(folder))
+    _call("host.addLayer", {"name": name,
+                            "geojson": {"type": "FeatureCollection", "features": features}})
+    for command, arguments in (("layer.defineProjection", {"layer": name, "crs": "EPSG:4326"}),
+                               ("layer.zoomTo", {"layer": name})):
+        try:
+            _call(command, arguments)
+        except Exception as exc:
+            _log(f"{command}: {exc}")
+
+    for warning in warnings:
+        _log(warning)
+    message = f"Loaded {len(features)} features from {len(paths)} shapefiles → {name}"
+    if warnings:
+        message += f" — {warnings[0]}"
+    return done(message)
+
+
+# ---------------------------------------------------------------------------
 # Drone data import
 # ---------------------------------------------------------------------------
 def handle_import_drone(req):
@@ -2583,6 +2647,7 @@ HANDLERS = {
     "buffer-points":     handle_buffer_points,
     "add-points":        handle_add_points,
     "import-drone":      handle_import_drone,
+    "load-folder":       handle_load_folder,
     "debug-select":      handle_debug_select,
     "panel-state":       handle_panel_state,
 }
