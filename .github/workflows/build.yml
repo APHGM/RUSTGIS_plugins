@@ -76,10 +76,29 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: gh release create "$GITHUB_REF_NAME" dist/*.rgplugin --repo "$GITHUB_REPOSITORY" --generate-notes
 
+  # The standalone terrain program, for jobs too long to run inside RustGIS.
+  terrain-exe:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+      - name: Build RustGIS-Terrain.exe
+        run: |
+          pip install pyinstaller numpy "laspy[lazrs]>=2.5" fiona pyproj
+          pyinstaller --onefile --name RustGIS-Terrain --paths geocentroid-gis-tools --collect-all fiona --collect-all pyproj --collect-all laspy --collect-all lazrs tools/terrain_exe.py
+      - name: Try the exe on a sample tile
+        run: python tools/smoke_terrain_exe.py dist/RustGIS-Terrain.exe
+      - uses: actions/upload-artifact@v6
+        with:
+          name: RustGIS-Terrain
+          path: dist/RustGIS-Terrain.exe
+
   # Keeps the newest plugin at one public link that needs no GitHub sign-in.
   latest:
     if: github.event_name != 'pull_request' && (github.ref == 'refs/heads/master' || github.ref == 'refs/heads/feature/geobim')
-    needs: build
+    needs: [build, terrain-exe]
     runs-on: ubuntu-latest
     concurrency: publish-latest
     permissions:
@@ -90,6 +109,11 @@ jobs:
           name: ${{ needs.build.outputs.name }}
           path: dist
 
+      - uses: actions/download-artifact@v7
+        with:
+          name: RustGIS-Terrain
+          path: dist
+
       - name: Replace the "latest" release
         env:
           GH_TOKEN: ${{ github.token }}
@@ -97,6 +121,6 @@ jobs:
         run: |
           mv dist/*.rgplugin dist/geocentroid-gis-tools.rgplugin
           gh release delete latest --repo "$GITHUB_REPOSITORY" --cleanup-tag --yes || true
-          gh release create latest dist/geocentroid-gis-tools.rgplugin --repo "$GITHUB_REPOSITORY" \
+          gh release create latest dist/geocentroid-gis-tools.rgplugin dist/RustGIS-Terrain.exe --repo "$GITHUB_REPOSITORY" \
             --target "$GITHUB_SHA" --latest --title "Latest build: $NAME" \
             --notes "Newest successful build, from branch $GITHUB_REF_NAME. Replaced on every build."

@@ -183,3 +183,74 @@ def stand_on_blocks(features, grid, heights, side, datum):
             lifted.append({"type": "Feature", "properties": properties, "geometry": part["geometry"]})
     offset = float(np.median(differences)) if differences else None
     return lifted, offset
+
+
+def make_terrain(sources, buildings="", crs="", cell=1.0, block=10.0, save=None, progress=print):
+    """Build the DEM, the 3D blocks and the lifted buildings, and write them.
+
+    `sources` is a LAZ file, a list of files or a folder. `buildings` is the
+    GeoPackage from Load IFC, or empty for terrain only. `crs` is needed when
+    neither the buildings nor a .prj beside the tiles name one.
+    """
+    from ifc_geobim import save_geopackage
+
+    first = sources if isinstance(sources, str) else sources[0]
+    folder = first if os.path.isdir(first) else os.path.dirname(os.path.abspath(first))
+    parts, source, bounds = [], "", None
+    if buildings:
+        import fiona
+        source = next((n for n in fiona.listlayers(buildings) if n.endswith(" elements")), "")
+        if not source:
+            raise ValueError("That GeoPackage has no building elements layer")
+        with fiona.open(buildings, layer=source) as layer:
+            crs = crs or layer.crs.to_string()
+            x0, y0, x1, y1 = layer.bounds
+            parts = [{"type": "Feature", "properties": dict(f["properties"]),
+                      "geometry": dict(f["geometry"])} for f in layer]
+        bounds = (x0 - 100, y0 - 100, x1 + 100, y1 + 100)
+    crs = crs or folder_crs(folder)
+    if not crs:
+        raise ValueError("No coordinate system: give an EPSG code")
+
+    tiles, union = find_tiles(sources, bounds)
+    if not tiles:
+        raise ValueError("No LAS/LAZ tiles cover that area")
+    size = sum(os.path.getsize(p) for p in tiles) / 1e9
+    progress(f"Gridding {len(tiles)} tiles ({size:.1f} GB).")
+
+    grid = fill_gaps(grid_ground(tiles, bounds or union, cell, progress=progress))
+    heights, side = blocks(grid, block)
+    datum = math.floor(min(heights.values())) - 2
+
+    progress("Writing the output ...")
+    layers = {"terrain blocks": block_features(grid, heights, side, datum)}
+    offset, missing = None, 0
+    if parts:
+        lifted, offset = stand_on_blocks(parts, grid, heights, side, datum)
+        missing = len(parts) - len(lifted)
+        if lifted:
+            layers[source + " on terrain"] = lifted
+    base = os.path.splitext(buildings)[0] if buildings else os.path.join(folder, "terrain")
+    gpkg = save_geopackage(save, base + "_terrain.gpkg", layers, crs)
+    dem = os.path.splitext(gpkg)[0] + "_dem.asc"
+    write_ascii(dem, grid, crs)
+    return {"gpkg": gpkg, "dem": dem, "tiles": len(tiles), "offset": offset, "missing": missing}
+
+
+def folder_crs(folder):
+    """The WKT of the first .prj in `folder`, or an empty string."""
+    for name in sorted(os.listdir(folder)):
+        if name.lower().endswith(".prj"):
+            with open(os.path.join(folder, name), encoding="utf-8", errors="ignore") as handle:
+                return handle.read().strip()
+    return ""
+
+
+def notes(result):
+    """What the person should know about a result."""
+    text = []
+    if result["missing"]:
+        text.append(f"{result['missing']} building parts lie outside these tiles and are not shown.")
+    if result["offset"] is not None and abs(result["offset"]) > 3:
+        text.append(f"Terrain is {result['offset']:+.1f} m from the model's ground: check the height datum.")
+    return " ".join(text)

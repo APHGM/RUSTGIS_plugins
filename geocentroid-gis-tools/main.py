@@ -2600,75 +2600,61 @@ def handle_load_terrain(req):
                           [("GeoPackage", "*.gpkg")])
 
     import terrain
-    from ifc_geobim import save_geopackage
 
     try:
-        parts, source, crs = [], "", str(params.get("epsg") or "").strip()
-        bounds = None
-        if buildings:
-            import fiona
-            source = next((n for n in fiona.listlayers(buildings) if n.endswith(" elements")), "")
-            if not source:
-                return done("That GeoPackage has no building elements layer.", error=True)
-            with fiona.open(buildings, layer=source) as layer:
-                crs = crs or layer.crs.to_string()
-                x0, y0, x1, y1 = layer.bounds
-                parts = [{"type": "Feature", "properties": dict(f["properties"]),
-                          "geometry": dict(f["geometry"])} for f in layer]
-            bounds = (x0 - 100, y0 - 100, x1 + 100, y1 + 100)
-
+        crs = str(params.get("epsg") or "").strip()
         if crs.isdigit():
             crs = "EPSG:" + crs
-        if not crs:
-            prj = [n for n in sorted(os.listdir(folder)) if n.lower().endswith(".prj")]
-            if prj:
-                with open(os.path.join(folder, prj[0]), encoding="utf-8", errors="ignore") as handle:
-                    crs = handle.read().strip()
-        if not crs:
-            chosen = _ask_combobox("Load Terrain — CRS", "Coordinate system of the point cloud:",
+        if not crs and not buildings and not terrain.folder_crs(folder):
+            picked = _ask_combobox("Load Terrain — CRS", "Coordinate system of the point cloud:",
                                    _epsg_choices(), initial=_last_epsg or "")
-            crs = chosen.split("—")[0].strip() if chosen else ""
-        if not crs:
-            return done("No coordinate system chosen.", error=True)
+            crs = picked.split("—")[0].strip() if picked else ""
 
-        tiles, union = terrain.find_tiles(chosen, bounds)
-        if not tiles:
-            return done("No LAS/LAZ tiles cover that area.", error=True)
-        size = sum(os.path.getsize(p) for p in tiles) / 1e9
-        if not buildings and size > 5 and not params.get("all"):
-            return done(f"{len(tiles)} tiles ({size:.0f} GB) is too much to read at once. "
-                        "Select the buildings GeoPackage, or fewer tiles.", error=True)
-        _notify(f"Gridding {len(tiles)} tiles ({size:.1f} GB). This can take several minutes …")
-
-        cell = float(params.get("cell") or 1.0)
-        grid = terrain.fill_gaps(terrain.grid_ground(tiles, bounds or union, cell, progress=_log))
-        heights, side = terrain.blocks(grid, float(params.get("block") or 10.0))
-        datum = math.floor(min(heights.values())) - 2
-
-        base = os.path.splitext(buildings)[0] if buildings else os.path.join(folder, "terrain")
-        layers = {"terrain blocks": terrain.block_features(grid, heights, side, datum)}
-        offset = None
-        if parts:
-            lifted, offset = terrain.stand_on_blocks(parts, grid, heights, side, datum)
-            layers[source + " on terrain"] = lifted
-        gpkg = save_geopackage(params.get("save") or None, base + "_terrain.gpkg", layers, crs)
-        dem = os.path.splitext(gpkg)[0] + "_dem.asc"
-        terrain.write_ascii(dem, grid, crs)
-
-        _call("layer.addData", {"path": gpkg})
+        files, _ = terrain.find_tiles(chosen)
+        size = sum(os.path.getsize(p) for p in files) / 1e9
+        if size > 6 and not params.get("all"):
+            return done(f"{size:.0f} GB is too long a job inside RustGIS. Run RustGIS-Terrain.exe "
+                        "on these tiles, then use Open Terrain.", error=True)
+        _notify("Reading the point cloud. This can take a few minutes …")
+        result = terrain.make_terrain(chosen, buildings or "", crs,
+                                      cell=float(params.get("cell") or 1.0),
+                                      block=float(params.get("block") or 10.0),
+                                      save=params.get("save") or None, progress=_log)
+        _show_terrain(result["gpkg"])
     except Exception as exc:
         return done(f"Terrain failed: {exc}", error=True)
 
-    steps = [("layer.addData", {"path": dem}),
-             ("layer.visibility", {"layer": os.path.splitext(os.path.basename(dem))[0], "visible": False}),
-             ("map.projection", {"type": crs})]
-    if source:
-        steps += [("layer.visibility", {"layer": source, "visible": False}),
-                  ("layer.visibility", {"layer": source.replace(" elements", " outline"), "visible": False})]
-    for name in layers:
+    message = f"Terrain from {result['tiles']} tiles. DEM saved as {os.path.basename(result['dem'])}."
+    return done(f"{message} {terrain.notes(result)}".strip())
+
+
+def _show_terrain(gpkg):
+    """Add a terrain GeoPackage and its DEM, and raise the blocks and buildings."""
+    import fiona
+
+    names = fiona.listlayers(gpkg)
+    if "terrain blocks" not in names:
+        raise ValueError("That GeoPackage is not a terrain output")
+    with fiona.open(gpkg, layer="terrain blocks") as layer:
+        crs = layer.crs.to_string()
+    _call("layer.addData", {"path": gpkg})
+
+    dem = os.path.splitext(gpkg)[0] + "_dem.asc"
+    steps = []
+    if os.path.exists(dem):
+        steps += [("layer.addData", {"path": dem}),
+                  ("layer.visibility", {"layer": os.path.splitext(os.path.basename(dem))[0],
+                                        "visible": False})]
+    steps.append(("map.projection", {"type": crs}))
+    for name in names:
+        if name.endswith(" on terrain"):
+            flat = name[:-len(" on terrain")]
+            steps += [("layer.visibility", {"layer": flat, "visible": False}),
+                      ("layer.visibility", {"layer": flat.replace(" elements", " outline"),
+                                            "visible": False})]
         steps += [("layer.extrusion", {"layer": name, "type": "field", "field": "height"}),
-                  ("layer.extrusionBase", {"layer": name, "field": "base_height"}
-                   if name != "terrain blocks" else {"layer": name, "base": 0})]
+                  ("layer.extrusionBase", {"layer": name, "base": 0} if name == "terrain blocks"
+                   else {"layer": name, "field": "base_height"})]
     steps += [("layer.zoomTo", {"layer": "terrain blocks"}), ("map.setPitch", {"pitch": 60})]
     for command, arguments in steps:
         try:
@@ -2676,12 +2662,23 @@ def handle_load_terrain(req):
         except Exception as exc:
             _log(f"{command}: {exc}")
 
-    message = f"Terrain from {len(tiles)} tiles. DEM saved as {os.path.basename(dem)}."
-    if parts and len(lifted) < len(parts):
-        message += f" {len(parts) - len(lifted)} building parts lie outside these tiles and are not shown."
-    if offset is not None and abs(offset) > 3:
-        message += f" Note: terrain is {offset:+.1f} m from the model's ground — check the height datum."
-    return done(message)
+
+def handle_open_terrain(req):
+    params = req.get("params") or {}
+
+    def done(text, error=False):
+        _notify(text, error=error)
+        return {"panel": {"items": {"action-status": {"text": text}}}}
+
+    path = params.get("path") or _pick("file", "Select the *_terrain.gpkg made by RustGIS-Terrain",
+                                       [("GeoPackage", "*.gpkg")])
+    if not path:
+        return {"panel": {"items": {"action-status": {"text": "Cancelled."}}}}
+    try:
+        _show_terrain(path)
+    except Exception as exc:
+        return done(f"Could not open the terrain: {exc}", error=True)
+    return done(f"Terrain loaded from {os.path.basename(path)}")
 
 
 # ---------------------------------------------------------------------------
@@ -2768,6 +2765,7 @@ HANDLERS = {
     "import-drone":      handle_import_drone,
     "load-folder":       handle_load_folder,
     "load-terrain":      handle_load_terrain,
+    "open-terrain":      handle_open_terrain,
     "debug-select":      handle_debug_select,
     "panel-state":       handle_panel_state,
 }

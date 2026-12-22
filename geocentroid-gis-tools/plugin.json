@@ -1,7 +1,7 @@
 {
   "id": "geocentroid-gis-tools",
   "name": "GIS Tools",
-  "version": "2.4.0",
+  "version": "2.5.0",
   "description": "EPSG projection, layer merge, DXF/CSV/GeoPackage/SHP/KML export, save to original file, basemap loader, containment check, donut fix, IFC loader, add points, buffer points by area, DJI drone data import.",
   "author": "Arun Prashad",
   "homepage": "https://geocentroid.ai",
@@ -137,6 +137,13 @@
       "params": "{\"folder\"?: \"LAS/LAZ file or folder of tiles\", \"buildings\"?: \"GeoPackage from Load IFC\", \"cell\"?: DEM cell in metres (1), \"block\"?: 3D block size in metres (10), \"epsg\"?: \"CRS\"}"
     },
     {
+      "id": "open-terrain",
+      "label": "Open Terrain",
+      "help": "Load the terrain made by RustGIS-Terrain.exe and raise it in 3D.",
+      "icon": "tile",
+      "params": "{\"path\"?: \"*_terrain.gpkg (a dialog opens if omitted)\"}"
+    },
+    {
       "id": "import-drone",
       "label": "Drone",
       "help": "Import a folder of raw DJI data: photo footprints, coverage per flight, flight path, photo centres, KML survey areas and ground control points.",
@@ -178,7 +185,7 @@
       },
       {
         "label": "Load",
-        "items": ["load-basemap", "load-ifc", "load-terrain", "load-folder", "add-points", "import-drone"]
+        "items": ["load-basemap", "load-ifc", "load-terrain", "open-terrain", "load-folder", "add-points", "import-drone"]
       },
       {
         "label": "Analysis",
@@ -261,6 +268,12 @@
         "id": "load-terrain-btn",
         "command": "load-terrain",
         "label": "Load Terrain  (LAZ ground)"
+      },
+      {
+        "kind": "button",
+        "id": "open-terrain-btn",
+        "command": "open-terrain",
+        "label": "Open Terrain  (from RustGIS-Terrain.exe)"
       },
       {
         "kind": "button",
