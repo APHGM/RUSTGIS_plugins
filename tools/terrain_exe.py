@@ -55,7 +55,7 @@ def main():
             args.sources, args.buildings = pick()
         if not args.sources:
             print("Nothing selected.")
-        elif args.sources[0].lower().endswith(".asc"):
+        elif len(args.sources) == 1 and args.sources[0].lower().endswith(".asc"):
             page = terrain.viewer_from_dem(args.sources[0], args.buildings)
             print(f"\n3D page: {page}")
             show(page, interactive)
