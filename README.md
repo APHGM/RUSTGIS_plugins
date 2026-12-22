@@ -9,6 +9,7 @@ A RustGIS process plugin providing GIS utilities for survey and estimation workf
 | **Set Projection** | Assign an EPSG CRS to all selected layers |
 | **Import Drone Data** | From a raw DJI folder: photo footprints, coverage per flight, flight path, KML survey areas and ground control points |
 | **Load IFC (GeoBIM)** | Place an IFC model from its georeference and raise it in 3D. Export from Revit with the [pyRevit button](pyrevit/README.md) |
+| **Load Terrain** | Make a DEM from classified LAS/LAZ ground points, draw stepped 3D ground and stand the loaded buildings on it |
 | **Load Folder** | Load all shapefiles in a folder as one layer, including local (truncated) coordinates |
 | **Load Basemap** | Add web tile basemap (Google, Bing, OSM, ESRI) |
 | **Merge All Layers** | Combine all vector layers; adds `source_layer` attribute |

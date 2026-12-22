@@ -1,7 +1,7 @@
 {
   "id": "geocentroid-gis-tools",
   "name": "GIS Tools",
-  "version": "2.3.1",
+  "version": "2.4.0",
   "description": "EPSG projection, layer merge, DXF/CSV/GeoPackage/SHP/KML export, save to original file, basemap loader, containment check, donut fix, IFC loader, add points, buffer points by area, DJI drone data import.",
   "author": "Arun Prashad",
   "homepage": "https://geocentroid.ai",
@@ -130,6 +130,13 @@
       "params": "{\"folder\"?: \"folder of shapefiles\", \"epsg\"?: \"CRS for large coordinates without a .prj\"}"
     },
     {
+      "id": "load-terrain",
+      "label": "Terrain",
+      "help": "Make a DEM from classified LAS/LAZ ground points, draw it as stepped 3D ground, and stand the loaded buildings on it.",
+      "icon": "tile",
+      "params": "{\"folder\"?: \"LAS/LAZ file or folder of tiles\", \"buildings\"?: \"GeoPackage from Load IFC\", \"cell\"?: DEM cell in metres (1), \"block\"?: 3D block size in metres (10), \"epsg\"?: \"CRS\"}"
+    },
+    {
       "id": "import-drone",
       "label": "Drone",
       "help": "Import a folder of raw DJI data: photo footprints, coverage per flight, flight path, photo centres, KML survey areas and ground control points.",
@@ -171,7 +178,7 @@
       },
       {
         "label": "Load",
-        "items": ["load-basemap", "load-ifc", "load-folder", "add-points", "import-drone"]
+        "items": ["load-basemap", "load-ifc", "load-terrain", "load-folder", "add-points", "import-drone"]
       },
       {
         "label": "Analysis",
@@ -248,6 +255,12 @@
         "id": "load-folder-btn",
         "command": "load-folder",
         "label": "Load Folder  (all shapefiles)"
+      },
+      {
+        "kind": "button",
+        "id": "load-terrain-btn",
+        "command": "load-terrain",
+        "label": "Load Terrain  (LAZ ground)"
       },
       {
         "kind": "button",

@@ -3,4 +3,5 @@ pyproj>=3.6
 shapely>=2.0
 fiona>=1.9
 numpy
+laspy[lazrs]>=2.5
 ifcopenshell>=0.8

@@ -10,6 +10,7 @@ Commands:
   panel-state     Return the panel's initial/refreshed state.
 """
 import json
+import math
 import os
 import sys
 from datetime import datetime
@@ -2563,6 +2564,127 @@ def handle_load_folder(req):
 
 
 # ---------------------------------------------------------------------------
+# Terrain from LAS/LAZ ground points
+# ---------------------------------------------------------------------------
+def _pick(kind, title, filetypes=None):
+    """A file or folder dialog. kind: "folder", "file" or "files"."""
+    import tkinter as tk
+    from tkinter import filedialog
+    root = tk.Tk(); root.withdraw(); root.attributes("-topmost", True)
+    if kind == "folder":
+        chosen = filedialog.askdirectory(title=title)
+    elif kind == "files":
+        chosen = list(filedialog.askopenfilenames(title=title, filetypes=filetypes))
+    else:
+        chosen = filedialog.askopenfilename(title=title, filetypes=filetypes)
+    root.destroy()
+    return chosen
+
+
+def handle_load_terrain(req):
+    params = req.get("params") or {}
+
+    def done(text, error=False):
+        _notify(text, error=error)
+        return {"panel": {"items": {"action-status": {"text": text}}}}
+
+    chosen = params.get("folder") or _pick("files", "Select one or more LAS/LAZ tiles",
+                                          [("Point cloud", "*.laz *.las")])
+    if not chosen:
+        return {"panel": {"items": {"action-status": {"text": "Cancelled."}}}}
+    first = chosen if isinstance(chosen, str) else chosen[0]
+    folder = first if os.path.isdir(first) else os.path.dirname(first)
+    buildings = params.get("buildings")
+    if buildings is None:
+        buildings = _pick("file", "Select the buildings GeoPackage from Load IFC (Cancel: terrain only)",
+                          [("GeoPackage", "*.gpkg")])
+
+    import terrain
+    from ifc_geobim import save_geopackage
+
+    try:
+        parts, source, crs = [], "", str(params.get("epsg") or "").strip()
+        bounds = None
+        if buildings:
+            import fiona
+            source = next((n for n in fiona.listlayers(buildings) if n.endswith(" elements")), "")
+            if not source:
+                return done("That GeoPackage has no building elements layer.", error=True)
+            with fiona.open(buildings, layer=source) as layer:
+                crs = crs or layer.crs.to_string()
+                x0, y0, x1, y1 = layer.bounds
+                parts = [{"type": "Feature", "properties": dict(f["properties"]),
+                          "geometry": dict(f["geometry"])} for f in layer]
+            bounds = (x0 - 100, y0 - 100, x1 + 100, y1 + 100)
+
+        if crs.isdigit():
+            crs = "EPSG:" + crs
+        if not crs:
+            prj = [n for n in sorted(os.listdir(folder)) if n.lower().endswith(".prj")]
+            if prj:
+                with open(os.path.join(folder, prj[0]), encoding="utf-8", errors="ignore") as handle:
+                    crs = handle.read().strip()
+        if not crs:
+            chosen = _ask_combobox("Load Terrain — CRS", "Coordinate system of the point cloud:",
+                                   _epsg_choices(), initial=_last_epsg or "")
+            crs = chosen.split("—")[0].strip() if chosen else ""
+        if not crs:
+            return done("No coordinate system chosen.", error=True)
+
+        tiles, union = terrain.find_tiles(chosen, bounds)
+        if not tiles:
+            return done("No LAS/LAZ tiles cover that area.", error=True)
+        size = sum(os.path.getsize(p) for p in tiles) / 1e9
+        if not buildings and size > 5 and not params.get("all"):
+            return done(f"{len(tiles)} tiles ({size:.0f} GB) is too much to read at once. "
+                        "Select the buildings GeoPackage, or fewer tiles.", error=True)
+        _notify(f"Gridding {len(tiles)} tiles ({size:.1f} GB). This can take several minutes …")
+
+        cell = float(params.get("cell") or 1.0)
+        grid = terrain.fill_gaps(terrain.grid_ground(tiles, bounds or union, cell, progress=_log))
+        heights, side = terrain.blocks(grid, float(params.get("block") or 10.0))
+        datum = math.floor(min(heights.values())) - 2
+
+        base = os.path.splitext(buildings)[0] if buildings else os.path.join(folder, "terrain")
+        layers = {"terrain blocks": terrain.block_features(grid, heights, side, datum)}
+        offset = None
+        if parts:
+            lifted, offset = terrain.stand_on_blocks(parts, grid, heights, side, datum)
+            layers[source + " on terrain"] = lifted
+        gpkg = save_geopackage(params.get("save") or None, base + "_terrain.gpkg", layers, crs)
+        dem = os.path.splitext(gpkg)[0] + "_dem.asc"
+        terrain.write_ascii(dem, grid, crs)
+
+        _call("layer.addData", {"path": gpkg})
+    except Exception as exc:
+        return done(f"Terrain failed: {exc}", error=True)
+
+    steps = [("layer.addData", {"path": dem}),
+             ("layer.visibility", {"layer": os.path.splitext(os.path.basename(dem))[0], "visible": False}),
+             ("map.projection", {"type": crs})]
+    if source:
+        steps += [("layer.visibility", {"layer": source, "visible": False}),
+                  ("layer.visibility", {"layer": source.replace(" elements", " outline"), "visible": False})]
+    for name in layers:
+        steps += [("layer.extrusion", {"layer": name, "type": "field", "field": "height"}),
+                  ("layer.extrusionBase", {"layer": name, "field": "base_height"}
+                   if name != "terrain blocks" else {"layer": name, "base": 0})]
+    steps += [("layer.zoomTo", {"layer": "terrain blocks"}), ("map.setPitch", {"pitch": 60})]
+    for command, arguments in steps:
+        try:
+            _call(command, arguments)
+        except Exception as exc:
+            _log(f"{command}: {exc}")
+
+    message = f"Terrain from {len(tiles)} tiles. DEM saved as {os.path.basename(dem)}."
+    if parts and len(lifted) < len(parts):
+        message += f" {len(parts) - len(lifted)} building parts lie outside these tiles and are not shown."
+    if offset is not None and abs(offset) > 3:
+        message += f" Note: terrain is {offset:+.1f} m from the model's ground — check the height datum."
+    return done(message)
+
+
+# ---------------------------------------------------------------------------
 # Drone data import
 # ---------------------------------------------------------------------------
 def handle_import_drone(req):
@@ -2645,6 +2767,7 @@ HANDLERS = {
     "add-points":        handle_add_points,
     "import-drone":      handle_import_drone,
     "load-folder":       handle_load_folder,
+    "load-terrain":      handle_load_terrain,
     "debug-select":      handle_debug_select,
     "panel-state":       handle_panel_state,
 }
