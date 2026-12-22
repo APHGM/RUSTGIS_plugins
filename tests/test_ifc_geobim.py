@@ -114,6 +114,22 @@ class Placement(unittest.TestCase):
         props = place_layers(data, "EPSG:27700")["elements"][-1]["properties"]
         self.assertEqual((props["base_height"], props["height"]), (10.0, 3.0))
 
+    def test_floors_stack_and_each_building_stands_on_the_ground(self):
+        from shapely.affinity import translate
+
+        write_ifc(self.path, conversion=(E, N, H, 0.0))
+        data = load_model(self.path)
+        ground = data["elements"][0]  # 0 to 3 m
+        upper = dict(ground, zmin=3.0, zmax=6.0)
+        # A neighbour that touches along one edge, 200 m higher up the hill.
+        uphill = dict(ground, footprint=translate(ground["footprint"], xoff=10), zmin=200.0, zmax=204.0)
+        data["elements"] += [upper, uphill]
+        layers = place_layers(data, "EPSG:27700")
+        rows = [(p["building_id"], p["floor"], p["base_height"], p["height"])
+                for p in (f["properties"] for f in layers["elements"])]
+        self.assertEqual(rows, [(1, 1, 0.0, 3.0), (1, 2, 3.0, 3.0), (2, 1, 0.0, 4.0)])
+        self.assertEqual([f["properties"]["floors"] for f in layers["outline"]], [2, 1])
+
     def test_not_georeferenced(self):
         write_ifc(self.path)
         data = load_model(self.path)

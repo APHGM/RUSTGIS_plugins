@@ -19,6 +19,8 @@ _SKIP_CLASSES = ("IfcOpeningElement", "IfcSpace", "IfcSite", "IfcAnnotation",
                  "IfcGrid", "IfcVirtualElement")
 _PROJECTED_THRESHOLD = 10000.0  # metres from zero: already map coordinates
 _MISMATCH_WARNING = 100.0
+_SAME_BUILDING_OVERLAP = 0.3  # share of the smaller footprint
+_SAME_LEVEL = 0.5  # metres
 
 
 def sidecar_path(ifc_path):
@@ -231,11 +233,54 @@ def load_model(path):
     return {"elements": elements, "placement": placement, "warnings": warnings}
 
 
+def group_buildings(footprints):
+    """Label elements that are stacked on each other as one building.
+
+    Floors of a building cover much of each other in plan, while neighbouring
+    buildings only touch, so a plain "do they intersect" test is not enough.
+    """
+    import shapely
+
+    parent = list(range(len(footprints)))
+
+    def find(i):
+        while parent[i] != i:
+            parent[i] = parent[parent[i]]
+            i = parent[i]
+        return i
+
+    areas = shapely.area(footprints)
+    first, second = shapely.STRtree(footprints).query(footprints, predicate="intersects")
+    pairs = first < second
+    first, second = first[pairs], second[pairs]
+    if len(first):
+        shapes = shapely.set_precision(footprints, 0.001)
+        shared = shapely.area(shapely.intersection(shapes[first], shapes[second]))
+        for i, j, overlap in zip(first, second, shared):
+            if overlap > _SAME_BUILDING_OVERLAP * min(areas[i], areas[j]):
+                parent[find(i)] = find(j)
+
+    numbers = {}
+    return [numbers.setdefault(find(i), len(numbers) + 1) for i in range(len(footprints))]
+
+
+def _floor_numbers(bases):
+    """1 for the lowest level; bases within half a metre share a level."""
+    floors, number, level = {}, 0, None
+    for index in sorted(range(len(bases)), key=bases.__getitem__):
+        if level is None or bases[index] - level > _SAME_LEVEL:
+            number, level = number + 1, bases[index]
+        floors[index] = number
+    return [floors[i] for i in range(len(bases))]
+
+
 def place_layers(data, crs):
     """Move the elements into `crs` and build the output layers.
 
     Returns {"elements": [...], "outline": [...]} as GeoJSON features in map
-    coordinates of `crs`. Heights are metres above the lowest point of the model.
+    coordinates of `crs`. Each building stands on the map's ground: heights are
+    metres above that building's own lowest point, so buildings on a slope do
+    not float. True levels are kept in base_elev_m and top_elev_m.
     """
     import numpy as np
     import shapely
@@ -248,30 +293,45 @@ def place_layers(data, crs):
         x, y = transform(coords[:, 0], coords[:, 1])
         return np.column_stack([x, y])
 
-    ground = min(e["zmin"] for e in data["elements"])
-    features, footprints = [], []
+    elements, geometries = [], []
     for element in sorted(data["elements"], key=lambda e: (e["zmin"], e["zmax"])):
         geometry = _polygonal(shapely.transform(element["footprint"], move))
-        if geometry is None:
-            continue
-        footprints.append(geometry)
-        features.append({"type": "Feature", "geometry": mapping(geometry), "properties": {
-            "ifc_class": element["ifc_class"], "name": element["name"],
-            "storey": element["storey"], "ifc_guid": element["guid"],
-            "base_elev_m": round(element["zmin"] + lift, 3),
-            "top_elev_m": round(element["zmax"] + lift, 3),
-            "base_height": round(element["zmin"] - ground, 3),
-            "height": round(element["zmax"] - element["zmin"], 3),  # thickness above base_height
-            "area_m2": round(geometry.area, 2),
-        }})
+        if geometry is not None:
+            elements.append(element)
+            geometries.append(geometry)
 
-    # Close hairline gaps between neighbouring elements before dissolving.
-    merged = shapely.union_all(footprints, grid_size=0.001).buffer(0.05).buffer(-0.05)
-    top = max(e["zmax"] for e in data["elements"])
-    outline = [{"type": "Feature", "geometry": mapping(part), "properties": {
-        "base_elev_m": round(ground + lift, 3), "top_elev_m": round(top + lift, 3),
-        "height": round(top - ground, 3), "area_m2": round(part.area, 2),
-    }} for part in getattr(merged, "geoms", [merged]) if not part.is_empty]
+    labels = group_buildings(np.array(geometries, dtype=object))
+    members = {}
+    for index, label in enumerate(labels):
+        members.setdefault(label, []).append(index)
+
+    features = [None] * len(elements)
+    outline = []
+    for building, indices in members.items():
+        ground = min(elements[i]["zmin"] for i in indices)
+        top = max(elements[i]["zmax"] for i in indices)
+        floors = _floor_numbers([elements[i]["zmin"] for i in indices])
+        for i, floor in zip(indices, floors):
+            element = elements[i]
+            features[i] = {"type": "Feature", "geometry": mapping(geometries[i]), "properties": {
+                "building_id": building, "floor": floor,
+                "ifc_class": element["ifc_class"], "name": element["name"],
+                "storey": element["storey"], "ifc_guid": element["guid"],
+                "base_elev_m": round(element["zmin"] + lift, 3),
+                "top_elev_m": round(element["zmax"] + lift, 3),
+                "base_height": round(element["zmin"] - ground, 3),
+                "height": round(element["zmax"] - element["zmin"], 3),  # thickness above base_height
+                "area_m2": round(geometries[i].area, 2),
+            }}
+        # Close hairline gaps between parts before dissolving.
+        merged = shapely.union_all([geometries[i] for i in indices], grid_size=0.001).buffer(0.05).buffer(-0.05)
+        merged = _polygonal(merged)
+        if merged is not None:
+            outline.append({"type": "Feature", "geometry": mapping(merged), "properties": {
+                "building_id": building, "floors": max(floors),
+                "base_elev_m": round(ground + lift, 3), "top_elev_m": round(top + lift, 3),
+                "height": round(top - ground, 3), "area_m2": round(merged.area, 2),
+            }})
     return {"elements": features, "outline": outline}
 
 
