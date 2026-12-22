@@ -1740,7 +1740,7 @@ def handle_load_ifc(req):
 
     _notify(f"Processing IFC: {os.path.basename(path)} …")
     try:
-        from ifc_geobim import load_model, place_layers, to_wgs84, write_geopackage
+        from ifc_geobim import load_model, place_layers, save_geopackage
         data = load_model(path)
     except Exception as exc:
         return done(f"IFC could not be read: {exc}", error=True)
@@ -1766,29 +1766,26 @@ def handle_load_ifc(req):
         layers = place_layers(data, crs)
         stem = os.path.splitext(os.path.basename(path))[0]
         named = {f"{stem} outline": layers["outline"], f"{stem} elements": layers["elements"]}
-        map_layers = {name: to_wgs84(features, crs) for name, features in named.items()}
     except Exception as exc:
         return done(f"IFC could not be placed in {crs}: {exc}", error=True)
 
-    save = params.get("save")
+    save = str(params.get("save") or "")
     if not save:
-        save = _save_dialog("Save as GeoPackage (Cancel to skip)", stem + "_geobim",
+        save = _save_dialog("Save as GeoPackage (Cancel saves next to the IFC)", stem + "_geobim",
                             [("GeoPackage", "*.gpkg"), ("All files", "*.*")])
-    if save and str(save).lower() != "none":
-        if not save.lower().endswith(".gpkg"):
-            save += ".gpkg"
-        try:
-            write_geopackage(save, named, crs)
-        except Exception as exc:
-            warnings.append(f"GeoPackage not saved: {exc}")
+    if save and not save.lower().endswith(".gpkg"):
+        save += ".gpkg"
 
-    for name, features in map_layers.items():
-        _call("host.addLayer", {"name": name,
-                                "geojson": {"type": "FeatureCollection", "features": features}})
-        try:
-            _call("layer.defineProjection", {"layer": name, "crs": "EPSG:4326"})
-        except Exception:
-            pass
+    # RustGIS reads the GeoPackage itself, so the layers keep this CRS.
+    try:
+        gpkg = save_geopackage(save or None, os.path.splitext(path)[0] + "_geobim.gpkg", named, crs)
+        _call("layer.addData", {"path": gpkg})
+    except Exception as exc:
+        return done(f"Layers could not be saved and added: {exc}", error=True)
+    try:
+        _call("map.projection", {"type": crs})
+    except Exception as exc:
+        warnings.append(f"Map projection not changed: {exc}")
 
     # Raise each element between its base and top; tilt the map to see it.
     elements_layer = f"{stem} elements"

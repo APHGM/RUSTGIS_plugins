@@ -9,7 +9,7 @@ import unittest
 PLUGIN = os.path.join(os.path.dirname(__file__), "..", "geocentroid-gis-tools")
 sys.path.insert(0, PLUGIN)
 
-from ifc_geobim import load_model, place_layers, sidecar_path, to_wgs84  # noqa: E402
+from ifc_geobim import load_model, place_layers, save_geopackage, sidecar_path  # noqa: E402
 
 E, N, H = 400000.0, 500000.0, 6.0
 
@@ -136,12 +136,13 @@ class Placement(unittest.TestCase):
         self.assertIsNone(data["placement"])
         self.assertIn("not georeferenced", data["warnings"][0])
 
-    def test_lands_in_great_britain(self):
+    def test_cancelled_save_never_overwrites(self):
         write_ifc(self.path, conversion=(E, N, H, 0.0))
-        features = place_layers(load_model(self.path), "EPSG:27700")["elements"]
-        lon, lat = to_wgs84(features, "EPSG:27700")[0]["geometry"]["coordinates"][0][0]
-        self.assertAlmostEqual(lon, -2.0, delta=0.01)
-        self.assertAlmostEqual(lat, 54.395, delta=0.01)
+        layers = {"a": place_layers(load_model(self.path), "EPSG:27700")["elements"]}
+        default = os.path.join(self.folder, "model_geobim.gpkg")
+        first = save_geopackage(None, default, layers, "EPSG:27700")
+        second = save_geopackage(None, default, layers, "EPSG:27700")
+        self.assertEqual((first, second), (default, default.replace(".gpkg", "_2.gpkg")))
 
     def test_command_end_to_end(self):
         """Run main.py as RustGIS does, answering its requests."""
@@ -168,10 +169,15 @@ class Placement(unittest.TestCase):
         process.wait(timeout=30)
         process.stdout.close()
         self.assertIn("ok", result)
-        self.assertEqual(operations.count("host.addLayer"), 2)
+        self.assertIn("layer.addData", operations)
+        self.assertIn("map.projection", operations)
+        self.assertNotIn("host.addLayer", operations)
         self.assertIn("layer.extrusion", operations)
         self.assertIn("layer.extrusionBase", operations)
         import fiona
+        with fiona.open(output, layer="model elements") as layer:
+            self.assertEqual(layer.crs.to_epsg(), 27700)
+            self.assertAlmostEqual(layer.bounds[0], E, delta=0.01)
         self.assertEqual(sorted(fiona.listlayers(output)), ["model elements", "model outline"])
 
 

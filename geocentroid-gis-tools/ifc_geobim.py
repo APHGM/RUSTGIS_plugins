@@ -13,6 +13,7 @@ import math
 import multiprocessing
 import os
 import re
+import tempfile
 
 # Not part of the building itself, or (site terrain) large enough to hide it.
 _SKIP_CLASSES = ("IfcOpeningElement", "IfcSpace", "IfcSite", "IfcAnnotation",
@@ -335,21 +336,23 @@ def place_layers(data, crs):
     return {"elements": features, "outline": outline}
 
 
-def to_wgs84(features, crs):
-    """Copy of the features in longitude/latitude."""
-    import numpy as np
-    import shapely
-    from pyproj import Transformer
-    from shapely.geometry import mapping, shape
-
-    transformer = Transformer.from_crs(crs, "EPSG:4326", always_xy=True)
-
-    def convert(coords):
-        lon, lat = transformer.transform(coords[:, 0], coords[:, 1])
-        return np.column_stack([lon, lat])
-
-    return [dict(f, geometry=mapping(shapely.transform(shape(f["geometry"]), convert)))
-            for f in features]
+def save_geopackage(chosen, default, layers, crs):
+    """Write to `chosen`, or to an unused name based on `default`. Returns the path."""
+    if chosen:
+        write_geopackage(chosen, layers, crs)
+        return chosen
+    stem, ext = os.path.splitext(default)
+    for folder_stem in (stem, os.path.join(tempfile.gettempdir(), os.path.basename(stem))):
+        path, number = folder_stem + ext, 1
+        while os.path.exists(path):
+            number += 1
+            path = f"{folder_stem}_{number}{ext}"
+        try:
+            write_geopackage(path, layers, crs)
+            return path
+        except Exception as exc:
+            error = exc
+    raise error
 
 
 def write_geopackage(path, layers, crs):
