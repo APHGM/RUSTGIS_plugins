@@ -261,7 +261,7 @@ def place_layers(data, crs):
             "base_elev_m": round(element["zmin"] + lift, 3),
             "top_elev_m": round(element["zmax"] + lift, 3),
             "base_height": round(element["zmin"] - ground, 3),
-            "height": round(element["zmax"] - ground, 3),
+            "height": round(element["zmax"] - element["zmin"], 3),  # thickness above base_height
             "area_m2": round(geometry.area, 2),
         }})
 

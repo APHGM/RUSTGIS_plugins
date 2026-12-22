@@ -105,6 +105,15 @@ class Placement(unittest.TestCase):
         self.assertEqual(placement["source"], "IFC coordinates")
         self.assertBox(box, (E - 4, N, E + 6, N + 4))
 
+    def test_height_is_thickness_above_the_base(self):
+        # RustGIS draws each block from base_height to base_height + height.
+        write_ifc(self.path, conversion=(E, N, H, 0.0))
+        data = load_model(self.path)
+        upper = dict(data["elements"][0], zmin=10.0, zmax=13.0)
+        data["elements"].append(upper)
+        props = place_layers(data, "EPSG:27700")["elements"][-1]["properties"]
+        self.assertEqual((props["base_height"], props["height"]), (10.0, 3.0))
+
     def test_not_georeferenced(self):
         write_ifc(self.path)
         data = load_model(self.path)
