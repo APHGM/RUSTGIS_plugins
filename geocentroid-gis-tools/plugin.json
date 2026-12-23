@@ -1,7 +1,7 @@
 {
   "id": "geocentroid-gis-tools",
   "name": "GIS Tools",
-  "version": "2.7.0",
+  "version": "2.8.0",
   "description": "EPSG projection, layer merge, DXF/CSV/GeoPackage/SHP/KML export, save to original file, basemap loader, containment check, donut fix, IFC loader, add points, buffer points by area, DJI drone data import.",
   "author": "Arun Prashad",
   "homepage": "https://geocentroid.ai",
@@ -130,6 +130,20 @@
       "params": "{\"folder\"?: \"folder of shapefiles\", \"epsg\"?: \"CRS for large coordinates without a .prj\"}"
     },
     {
+      "id": "load-bim",
+      "label": "BIM",
+      "help": "Load a Revit IFC with architecture, structure, MEP and site as separate layers at their true levels. A local model can be placed with Google lat/long.",
+      "icon": "tile",
+      "params": "{\"path\"?: \"IFC file\", \"epsg\"?: \"CRS\", \"points\"?: \"E,N,lat,lon | E,N,lat,lon\"}"
+    },
+    {
+      "id": "show-storey",
+      "label": "Storey",
+      "help": "Show one storey of the model loaded with Load BIM, or all of them.",
+      "icon": "tile",
+      "params": "{\"storey\"?: \"storey name; empty shows all\"}"
+    },
+    {
       "id": "load-terrain",
       "label": "Terrain",
       "help": "Make a DEM from classified LAS/LAZ ground points, show it as smooth 3D terrain and stand the loaded buildings on it.",
@@ -185,7 +199,7 @@
       },
       {
         "label": "Load",
-        "items": ["load-basemap", "load-ifc", "load-terrain", "open-terrain", "load-folder", "add-points", "import-drone"]
+        "items": ["load-basemap", "load-ifc", "load-bim", "show-storey", "load-terrain", "open-terrain", "load-folder", "add-points", "import-drone"]
       },
       {
         "label": "Analysis",
@@ -262,6 +276,18 @@
         "id": "load-folder-btn",
         "command": "load-folder",
         "label": "Load Folder  (all shapefiles)"
+      },
+      {
+        "kind": "button",
+        "id": "load-bim-btn",
+        "command": "load-bim",
+        "label": "Load BIM  (Revit IFC)"
+      },
+      {
+        "kind": "button",
+        "id": "show-storey-btn",
+        "command": "show-storey",
+        "label": "Show Storey  (BIM)"
       },
       {
         "kind": "button",

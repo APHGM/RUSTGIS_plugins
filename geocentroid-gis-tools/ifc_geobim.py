@@ -163,6 +163,7 @@ def read_elements(model):
     import shapely
     import ifcopenshell.geom
     import ifcopenshell.util.element
+    from bim import discipline
 
     settings = ifcopenshell.geom.settings()
     settings.set("use-world-coords", True)
@@ -199,6 +200,7 @@ def read_elements(model):
                 "name": entity.Name or "",
                 "guid": entity.GlobalId,
                 "storey": (container.Name or "") if container else "",
+                "discipline": discipline(entity),
             })
         if not iterator.next():
             break

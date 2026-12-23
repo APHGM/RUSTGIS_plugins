@@ -11,6 +11,7 @@ A RustGIS process plugin providing GIS utilities for survey and estimation workf
 | **Load IFC (GeoBIM)** | Place an IFC model from its georeference and raise it in 3D. Export from Revit with the [pyRevit button](pyrevit/README.md) |
 | **Load Terrain** | Make a DEM from classified LAS/LAZ ground points, show it as smooth 3D terrain and stand the loaded buildings on it |
 | **Open Terrain** | Smooth 3D terrain with your GeoTIFF or ECW (ECW needs QGIS) or satellite imagery draped. Loads the output of `RustGIS-Terrain.exe`, the standalone program for large point clouds (on the Releases page). It also writes a smooth 3D web page of the terrain and buildings |
+| **Load BIM** / **Show Storey** | Load a Revit IFC by discipline at true levels and show one storey; a local model can be placed with Google lat/long |
 | **Load Folder** | Load all shapefiles in a folder as one layer, including local (truncated) coordinates |
 | **Load Basemap** | Add web tile basemap (Google, Bing, OSM, ESRI) |
 | **Merge All Layers** | Combine all vector layers; adds `source_layer` attribute |
