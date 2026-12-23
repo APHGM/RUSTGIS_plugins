@@ -6,6 +6,7 @@ import unittest
 import numpy as np
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "geocentroid-gis-tools"))
+import ifc_geobim  # noqa: E402
 import terrain  # noqa: E402
 
 E, N = 400000.0, 500000.0
@@ -38,16 +39,33 @@ class Terrain(unittest.TestCase):
         self.assertAlmostEqual(self.grid.at(E + 45.5, N + 45.5), 1000 + 0.2 * 45.5, delta=1.0)
         self.assertLess(np.nanmax(self.grid.z), 1021)
 
-    def test_building_stands_on_its_block(self):
-        heights, side = terrain.blocks(self.grid, 10)
+    def building(self):
         ring = [[E + 41, N + 41], [E + 49, N + 41], [E + 49, N + 49], [E + 41, N + 49], [E + 41, N + 41]]
-        part = lambda base: {"properties": {"building_id": 1, "base_height": base, "base_elev_m": 1009.0 + base},
-                             "geometry": {"type": "Polygon", "coordinates": [ring]}}
-        lifted, offset = terrain.stand_on_blocks([part(0.0), part(3.0)], self.grid, heights, side, 998)
-        block = heights[(4, 4)] - 998
-        self.assertEqual([f["properties"]["base_height"] for f in lifted],
-                         [round(block, 2), round(block + 3, 2)])
+        return [{"type": "Feature",
+                 "properties": {"building_id": 1, "base_height": base, "height": 3.0,
+                                "base_elev_m": 1009.0 + base},
+                 "geometry": {"type": "Polygon", "coordinates": [ring]}} for base in (0.0, 3.0)]
+
+    def test_building_stands_on_the_ground(self):
+        lifted, offset = terrain.lift(self.building(), self.grid, 1000.0)
+        bases = [f["properties"]["base_height"] for f in lifted]
+        self.assertAlmostEqual(bases[0], 9.0, delta=1.0)
+        self.assertAlmostEqual(bases[1] - bases[0], 3.0)
         self.assertAlmostEqual(offset, 0.0, delta=1.0)
+        again = terrain.lift(lifted, self.grid, 1000.0)[0]
+        self.assertEqual([f["properties"]["base_height"] for f in again], bases)
+
+    def test_relief_is_measured_from_the_lowest_ground(self):
+        import fiona
+        gpkg = os.path.join(self.folder, "site_terrain.gpkg")
+        ifc_geobim.write_geopackage(gpkg, {"model elements on terrain": self.building()}, "EPSG:32643")
+        terrain.write_ascii(os.path.join(self.folder, "site_terrain_dem.asc"), self.grid, "EPSG:32643")
+        relief, dem, _ = terrain.relief_files(gpkg)
+        z = terrain.read_ascii(dem).z
+        self.assertFalse(np.isnan(z).any())
+        self.assertAlmostEqual(float(z.min()), 0.0, places=2)
+        self.assertEqual(sorted(fiona.listlayers(relief)), ["model elements on relief", "terrain extent"])
+        self.assertEqual(terrain.relief_files(gpkg)[:2], (relief, dem))
 
     def test_tiles_are_combined(self):
         import laspy

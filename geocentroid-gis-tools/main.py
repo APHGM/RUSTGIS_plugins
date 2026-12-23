@@ -2618,7 +2618,6 @@ def handle_load_terrain(req):
         _notify("Reading the point cloud. This can take a few minutes …")
         result = terrain.make_terrain(chosen, buildings or "", crs,
                                       cell=float(params.get("cell") or 1.0),
-                                      block=float(params.get("block") or 10.0),
                                       save=params.get("save") or None, progress=_log)
         _show_terrain(result["gpkg"])
     except Exception as exc:
@@ -2629,36 +2628,54 @@ def handle_load_terrain(req):
     return done(f"{message} {terrain.notes(result)}".strip())
 
 
-def _show_terrain(gpkg):
-    """Add a terrain GeoPackage and its DEM, and raise the blocks and buildings."""
+def _show_terrain(gpkg, image=""):
+    """Draw a terrain output as smooth relief, with buildings on it.
+
+    `image` is a local georeferenced TIFF or ECW to drape; without one, satellite tiles are used.
+    """
     import fiona
+    import terrain
 
-    names = fiona.listlayers(gpkg)
-    if "terrain blocks" not in names:
+    if "terrain extent" not in fiona.listlayers(gpkg) and "terrain blocks" not in fiona.listlayers(gpkg):
         raise ValueError("That GeoPackage is not a terrain output")
-    with fiona.open(gpkg, layer="terrain blocks") as layer:
-        crs = layer.crs.to_string()
-    _call("layer.addData", {"path": gpkg})
+    _notify("Preparing the terrain …")
+    relief, dem, crs = terrain.relief_files(gpkg)
+    if image.lower().endswith(".ecw"):
+        import imagery
+        with fiona.open(relief, layer="terrain extent") as layer:
+            bounds = layer.bounds
+        _notify("Cutting the terrain area out of the ECW …")
+        image = imagery.ecw_to_tiff(image, os.path.splitext(relief)[0] + "_image.tif", bounds, crs)
+    names = fiona.listlayers(relief)
+    dem_name = os.path.splitext(os.path.basename(dem))[0]
+    if image:  # added first, so the building layers sit above it
+        _call("layer.addData", {"path": image})
+    _call("layer.addData", {"path": relief})
+    _call("layer.addData", {"path": dem})
 
-    dem = os.path.splitext(gpkg)[0] + "_dem.asc"
+    try:
+        shown = str(_call("host.layers", {}))
+    except Exception:
+        shown = ""
     steps = []
-    if os.path.exists(dem):
-        steps += [("layer.addData", {"path": dem}),
-                  ("layer.visibility", {"layer": os.path.splitext(os.path.basename(dem))[0],
-                                        "visible": False})]
-    steps.append(("map.projection", {"type": crs}))
+    if not image and "Satellite" not in shown and "Imagery" not in shown:
+        imagery = BASEMAPS["google_satellite"]
+        steps.append(("map.addTiles", {"url": imagery["url"], "name": imagery["name"],
+                                       "maxZoom": imagery.get("maxZoom", 19), "overlay": False}))
+    steps += [("map.projection", {"type": "mercator"}),
+              ("map.terrain", {"layer": dem_name}),
+              ("layer.visibility", {"layer": dem_name, "visible": False}),
+              ("layer.visibility", {"layer": "terrain blocks", "visible": False})]
     for name in names:
-        if name.endswith(" on terrain"):
-            flat = name[:-len(" on terrain")]
-            steps += [("layer.visibility", {"layer": flat, "visible": False}),
-                      ("layer.visibility", {"layer": flat.replace(" elements", " outline"),
-                                            "visible": False})]
-        steps += [("layer.extrusion", {"layer": name, "type": "field", "field": "height"}),
-                  ("layer.extrusionBase", {"layer": name, "base": 0} if name == "terrain blocks"
-                   else {"layer": name, "field": "base_height"})]
-    steps.append(("layer.symbology", {"layer": "terrain blocks", "type": "graduated",
-                                      "field": "ground_elev_m", "classes": 12}))
-    steps += [("layer.zoomTo", {"layer": "terrain blocks"}), ("map.setPitch", {"pitch": 60})]
+        if name.endswith(" on relief"):
+            flat = name[:-len(" on relief")]
+            for other in (flat, flat.replace(" elements", " outline"), flat + " on terrain"):
+                steps.append(("layer.visibility", {"layer": other, "visible": False}))
+            steps += [("layer.extrusion", {"layer": name, "type": "field", "field": "height"}),
+                      ("layer.extrusionBase", {"layer": name, "field": "base_height"})]
+    steps += [("layer.zoomTo", {"layer": "terrain extent"}),
+              ("layer.visibility", {"layer": "terrain extent", "visible": False}),
+              ("map.setPitch", {"pitch": 60})]
     for command, arguments in steps:
         try:
             _call(command, arguments)
@@ -2677,11 +2694,15 @@ def handle_open_terrain(req):
                                        [("GeoPackage", "*.gpkg")])
     if not path:
         return {"panel": {"items": {"action-status": {"text": "Cancelled."}}}}
+    image = params.get("image")
+    if image is None:
+        image = _pick("file", "Select a georeferenced image to drape (Cancel: satellite imagery)",
+                      [("GeoTIFF or ECW", "*.tif *.tiff *.ecw")])
     try:
-        _show_terrain(path)
+        _show_terrain(path, image or "")
     except Exception as exc:
         return done(f"Could not open the terrain: {exc}", error=True)
-    return done(f"Terrain loaded from {os.path.basename(path)}")
+    return done("Terrain loaded. Heights on the map are measured from the lowest ground.")
 
 
 # ---------------------------------------------------------------------------

@@ -30,7 +30,7 @@ with fiona.open(buildings, "w", driver="GPKG", layer="model elements", schema=sc
 
 subprocess.run([exe, folder, "--buildings", buildings], check=True)
 output = os.path.join(folder, "model_terrain.gpkg")
-assert sorted(fiona.listlayers(output)) == ["model elements on terrain", "terrain blocks"]
+assert sorted(fiona.listlayers(output)) == ["model elements on terrain", "terrain extent"]
 assert os.path.exists(os.path.join(folder, "model_terrain_dem.asc"))
 page = os.path.join(folder, "model_terrain_3d.html")
 assert os.path.getsize(page) > 5000

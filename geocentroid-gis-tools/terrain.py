@@ -1,8 +1,8 @@
-"""Terrain from LAS/LAZ ground points: a DEM, stepped 3D blocks and buildings on them.
+"""Terrain from LAS/LAZ ground points: a DEM, and buildings standing on it.
 
-RustGIS terrain relief needs a Web Mercator map and does not lift extruded
-layers, so the 3D ground is drawn as extruded blocks and the buildings get a
-base height that stands them on those blocks.
+RustGIS draws a DEM as smooth relief on a Web Mercator map but does not lift
+extruded layers onto it, so heights are measured from the lowest ground and each
+building gets a base height that stands it on the surface.
 """
 from __future__ import annotations
 
@@ -11,7 +11,7 @@ import os
 
 import numpy as np
 
-from viewer import write_viewer
+from viewer import _cropped, write_viewer
 
 _GROUND = 2
 _MAX_CELLS = 60_000_000
@@ -126,40 +126,8 @@ def write_ascii(path, grid, crs):
         handle.write(CRS.from_user_input(crs).to_wkt("WKT1_ESRI"))
 
 
-def blocks(grid, step):
-    """Coarsen the grid into `step`-metre cells: {(col, row_from_south): height}."""
-    size = max(1, int(round(step / grid.cell)))
-    z = grid.z[::-1]  # south first
-    rows, cols = z.shape
-    z = np.pad(z, ((0, -rows % size), (0, -cols % size)), constant_values=np.nan)
-    z = z.reshape(z.shape[0] // size, size, z.shape[1] // size, size)
-    known = ~np.isnan(z)
-    number = known.sum(axis=(1, 3))
-    mean = np.where(known, z, 0.0).sum(axis=(1, 3))
-    return ({(int(c), int(r)): float(mean[r, c] / number[r, c]) for r, c in zip(*np.nonzero(number))},
-            size * grid.cell)
-
-
-def block_features(grid, heights, side, datum):
-    features = []
-    for (col, row), z in heights.items():
-        x, y = grid.xmin + col * side, grid.ymin + row * side
-        ring = [[x, y], [x + side, y], [x + side, y + side], [x, y + side], [x, y]]
-        features.append({"type": "Feature",
-                         "properties": {"ground_elev_m": round(z, 2), "height": round(z - datum, 2)},
-                         "geometry": {"type": "Polygon", "coordinates": [ring]}})
-    return features
-
-
-def _centre(geometry):
-    rings = geometry["coordinates"]
-    ring = rings[0][0] if geometry["type"] == "MultiPolygon" else rings[0]
-    points = ring[:-1] or ring
-    return (sum(p[0] for p in points) / len(points), sum(p[1] for p in points) / len(points))
-
-
-def stand_on_blocks(features, grid, heights, side, datum):
-    """Lift every part of a building by the height of the block under it.
+def lift(features, grid, low):
+    """Stand each building on the ground, with heights measured from `low`.
 
     Returns the lifted features and the median of (terrain - model ground), which
     shows whether the two use the same height datum.
@@ -170,25 +138,89 @@ def stand_on_blocks(features, grid, heights, side, datum):
 
     lifted, differences = [], []
     for parts in buildings.values():
-        ground_part = min(parts, key=lambda f: f["properties"]["base_height"])
-        x, y = _centre(ground_part["geometry"])
-        key = (int((x - grid.xmin) // side), int((y - grid.ymin) // side))
-        if key not in heights:
+        lowest = min(parts, key=lambda f: f["properties"]["base_height"])
+        geometry = lowest["geometry"]
+        rings = ([p[0] for p in geometry["coordinates"]] if geometry["type"] == "MultiPolygon"
+                 else [geometry["coordinates"][0]])
+        heights = [grid.at(point[0], point[1]) for ring in rings for point in ring]
+        heights = [h for h in heights if not math.isnan(h)]
+        if not heights:
             continue
-        base = heights[key] - datum
-        under = grid.at(x, y)
-        if not math.isnan(under) and "base_elev_m" in ground_part["properties"]:
-            differences.append(under - ground_part["properties"]["base_elev_m"])
+        ground = float(np.median(heights))
+        if "base_elev_m" in lowest["properties"]:
+            differences.append(ground - lowest["properties"]["base_elev_m"])
+        floor = lowest["properties"]["base_height"]
         for part in parts:
             properties = dict(part["properties"])
-            properties["base_height"] = round(base + properties["base_height"], 2)
+            properties["base_height"] = round(ground - low + properties["base_height"] - floor, 2)
             lifted.append({"type": "Feature", "properties": properties, "geometry": part["geometry"]})
     offset = float(np.median(differences)) if differences else None
     return lifted, offset
 
 
-def make_terrain(sources, buildings="", crs="", cell=1.0, block=10.0, save=None, progress=print):
-    """Build the DEM, 3D blocks, lifted buildings and 3D web page, and write them.
+def _extend_edges(z):
+    """Carry the outermost ground into empty cells, so no walls drop to zero."""
+    z = z.copy()
+    for lines in (z, z.T):
+        for line in lines:
+            empty = np.isnan(line)
+            if empty.any() and not empty.all():
+                where = np.arange(line.size)
+                line[empty] = np.interp(where[empty], where[~empty], line[~empty])
+    return z
+
+
+def relief_files(gpkg):
+    """Make what RustGIS needs to draw a terrain output as smooth relief.
+
+    `gpkg` is a *_terrain.gpkg with its *_dem.asc beside it. Returns the relief
+    GeoPackage, the relief DEM and the CRS. Both are reused when up to date.
+    """
+    import fiona
+    from ifc_geobim import save_geopackage
+
+    stem = os.path.splitext(gpkg)[0]
+    dem = stem + "_dem.asc"
+    if not os.path.exists(dem):
+        raise ValueError(f"{os.path.basename(dem)} is missing beside the GeoPackage")
+    names = fiona.listlayers(gpkg)
+    with fiona.open(gpkg, layer=names[0]) as layer:
+        crs = layer.crs.to_string()
+
+    out_gpkg, out_dem = stem + "_relief.gpkg", stem + "_relief_dem.asc"
+    if all(os.path.exists(p) and os.path.getmtime(p) >= os.path.getmtime(gpkg) for p in (out_gpkg, out_dem)):
+        return out_gpkg, out_dem, crs
+
+    grid = _cropped(read_ascii(dem))
+    low = float(np.nanmin(grid.z))
+    rows, cols = grid.z.shape
+    x0, y0 = grid.xmin, grid.ymin
+    x1, y1 = x0 + cols * grid.cell, y0 + rows * grid.cell
+    layers = {"terrain extent": [_extent(x0, y0, x1, y1, low)]}
+    for name in names:
+        if name.endswith(" on terrain"):
+            with fiona.open(gpkg, layer=name) as layer:
+                parts = [{"type": "Feature", "properties": dict(f["properties"]),
+                          "geometry": dict(f["geometry"])} for f in layer]
+            lifted = lift(parts, grid, low)[0]
+            if lifted:
+                layers[name[:-len(" on terrain")] + " on relief"] = lifted
+    for path in (out_gpkg, out_dem):
+        if os.path.exists(path):
+            os.remove(path)
+    save_geopackage(out_gpkg, out_gpkg, layers, crs)
+    write_ascii(out_dem, Grid(_extend_edges(grid.z) - low, x0, y0, grid.cell), crs)
+    return out_gpkg, out_dem, crs
+
+
+def _extent(x0, y0, x1, y1, low):
+    ring = [[x0, y0], [x1, y0], [x1, y1], [x0, y1], [x0, y0]]
+    return {"type": "Feature", "properties": {"lowest_ground_m": round(low, 2)},
+            "geometry": {"type": "Polygon", "coordinates": [ring]}}
+
+
+def make_terrain(sources, buildings="", crs="", cell=1.0, save=None, progress=print):
+    """Build the DEM, lifted buildings and 3D web page, and write them.
 
     `sources` is a LAZ file, a list of files or a folder. `buildings` is the
     GeoPackage from Load IFC, or empty for terrain only. `crs` is needed when
@@ -214,14 +246,16 @@ def make_terrain(sources, buildings="", crs="", cell=1.0, block=10.0, save=None,
     progress(f"Gridding {len(tiles)} tiles ({size:.1f} GB).")
 
     grid = fill_gaps(grid_ground(tiles, bounds or union, cell, progress=progress))
-    heights, side = blocks(grid, block)
-    datum = math.floor(min(heights.values())) - 2
+    ground = _cropped(grid)
+    low = float(np.nanmin(ground.z))
+    rows, cols = ground.z.shape
 
     progress("Writing the output ...")
-    layers = {"terrain blocks": block_features(grid, heights, side, datum)}
+    layers = {"terrain extent": [_extent(ground.xmin, ground.ymin, ground.xmin + cols * cell,
+                                         ground.ymin + rows * cell, low)]}
     offset, missing = None, 0
     if parts:
-        lifted, offset = stand_on_blocks(parts, grid, heights, side, datum)
+        lifted, offset = lift(parts, grid, low)
         missing = len(parts) - len(lifted)
         if lifted:
             layers[source + " on terrain"] = lifted

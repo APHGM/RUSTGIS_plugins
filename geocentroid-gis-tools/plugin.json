@@ -1,7 +1,7 @@
 {
   "id": "geocentroid-gis-tools",
   "name": "GIS Tools",
-  "version": "2.6.0",
+  "version": "2.7.0",
   "description": "EPSG projection, layer merge, DXF/CSV/GeoPackage/SHP/KML export, save to original file, basemap loader, containment check, donut fix, IFC loader, add points, buffer points by area, DJI drone data import.",
   "author": "Arun Prashad",
   "homepage": "https://geocentroid.ai",
@@ -132,16 +132,16 @@
     {
       "id": "load-terrain",
       "label": "Terrain",
-      "help": "Make a DEM from classified LAS/LAZ ground points, draw it as stepped 3D ground, and stand the loaded buildings on it.",
+      "help": "Make a DEM from classified LAS/LAZ ground points, show it as smooth 3D terrain and stand the loaded buildings on it.",
       "icon": "tile",
-      "params": "{\"folder\"?: \"LAS/LAZ file or folder of tiles\", \"buildings\"?: \"GeoPackage from Load IFC\", \"cell\"?: DEM cell in metres (1), \"block\"?: 3D block size in metres (10), \"epsg\"?: \"CRS\"}"
+      "params": "{\"folder\"?: \"LAS/LAZ file or folder of tiles\", \"buildings\"?: \"GeoPackage from Load IFC\", \"cell\"?: DEM cell in metres (1), \"epsg\"?: \"CRS\"}"
     },
     {
       "id": "open-terrain",
       "label": "Open Terrain",
-      "help": "Load the terrain made by RustGIS-Terrain.exe and raise it in 3D.",
+      "help": "Show the terrain made by RustGIS-Terrain.exe as smooth 3D relief with your own GeoTIFF, ECW or satellite imagery draped on it, and buildings.",
       "icon": "tile",
-      "params": "{\"path\"?: \"*_terrain.gpkg (a dialog opens if omitted)\"}"
+      "params": "{\"path\"?: \"*_terrain.gpkg (a dialog opens if omitted)\", \"image\"?: \"GeoTIFF or ECW to drape; empty for satellite imagery\"}"
     },
     {
       "id": "import-drone",

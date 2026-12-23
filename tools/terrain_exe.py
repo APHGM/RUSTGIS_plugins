@@ -44,7 +44,6 @@ def main():
     parser.add_argument("--buildings", default="")
     parser.add_argument("--epsg", default="")
     parser.add_argument("--cell", type=float, default=1.0, help="DEM cell, metres")
-    parser.add_argument("--block", type=float, default=10.0, help="3D block, metres")
     parser.add_argument("--out", default=None, help="output .gpkg")
     args = parser.parse_args()
 
@@ -63,7 +62,7 @@ def main():
             sources = args.sources[0] if len(args.sources) == 1 else args.sources
             crs = f"EPSG:{args.epsg}" if args.epsg.isdigit() else args.epsg
             started = time.time()
-            result = terrain.make_terrain(sources, args.buildings, crs, args.cell, args.block,
+            result = terrain.make_terrain(sources, args.buildings, crs, args.cell,
                                           args.out, progress=lambda text: print(text, flush=True))
             print(f"\nDone in {(time.time() - started) / 60:.1f} minutes. Tiles read: {result['tiles']}")
             print(f"Terrain: {result['gpkg']}\nDEM:     {result['dem']}\n3D page: {result['viewer']}")
