@@ -1,7 +1,7 @@
 {
   "id": "geocentroid-gis-tools",
   "name": "GIS Tools",
-  "version": "2.8.0",
+  "version": "2.9.0",
   "description": "EPSG projection, layer merge, DXF/CSV/GeoPackage/SHP/KML export, save to original file, basemap loader, containment check, donut fix, IFC loader, add points, buffer points by area, DJI drone data import.",
   "author": "Arun Prashad",
   "homepage": "https://geocentroid.ai",
@@ -16,6 +16,19 @@
     "default": ["python3", "main.py"]
   },
   "permissions": ["edit", "files", "network"],
+  "tools": [
+    {
+      "id": "convert-bim",
+      "name": "Convert BIM Model",
+      "summary": "Convert a Revit IFC for the BIM button. Runs in the background with no time limit; a local model can be placed with Google lat/long.",
+      "params": [
+        { "name": "ifc", "label": "IFC file", "kind": "file", "mode": "path", "extensions": ["ifc"], "required": true },
+        { "name": "point1", "label": "Point 1: model E, N, latitude, longitude (optional)", "kind": "text" },
+        { "name": "point2", "label": "Point 2: model E, N, latitude, longitude (optional)", "kind": "text" },
+        { "name": "epsg", "label": "EPSG code (only if needed)", "kind": "text" }
+      ]
+    }
+  ],
   "commands": [
     {
       "id": "set-projection",
@@ -132,7 +145,7 @@
     {
       "id": "load-bim",
       "label": "BIM",
-      "help": "Load a Revit IFC with architecture, structure, MEP and site as separate layers at their true levels. A local model can be placed with Google lat/long.",
+      "help": "Load a Revit IFC with architecture, structure, MEP and site as separate layers at their true levels. For a large model, run the Convert BIM Model tool first.",
       "icon": "tile",
       "params": "{\"path\"?: \"IFC file\", \"epsg\"?: \"CRS\", \"points\"?: \"E,N,lat,lon | E,N,lat,lon\"}"
     },

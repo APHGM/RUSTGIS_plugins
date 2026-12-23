@@ -157,7 +157,7 @@ def choose_placement(centre, sidecar, conversion):
     return None, ["The IFC is not georeferenced"]
 
 
-def read_elements(model):
+def read_elements(model, progress=None):
     """Footprint, height range and identity of every building element."""
     import numpy as np
     import shapely
@@ -202,6 +202,8 @@ def read_elements(model):
                 "storey": (container.Name or "") if container else "",
                 "discipline": discipline(entity),
             })
+        if progress and (len(elements) + failed) % 500 == 0:
+            progress(f"{len(elements) + failed} elements read …")
         if not iterator.next():
             break
     return elements, failed
@@ -218,13 +220,13 @@ def _polygonal(geometry):
     return polygons[0] if len(polygons) == 1 else MultiPolygon(polygons)
 
 
-def load_model(path):
+def load_model(path, progress=None):
     """Read an IFC file. Returns the data needed by place_layers."""
     import ifcopenshell
     import shapely
 
     model = ifcopenshell.open(path)
-    elements, failed = read_elements(model)
+    elements, failed = read_elements(model, progress)
     if not elements:
         raise ValueError("No building geometry found in the IFC file")
     boxes = shapely.bounds([e["footprint"] for e in elements])

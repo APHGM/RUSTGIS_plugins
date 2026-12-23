@@ -1814,88 +1814,55 @@ def handle_load_ifc(req):
 _BIM_STATE = os.path.join(tempfile.gettempdir(), "geocentroid_bim.json")
 
 
-def _ask_text(title, prompt):
-    import tkinter as tk
-    from tkinter import simpledialog
-    root = tk.Tk(); root.withdraw(); root.attributes("-topmost", True)
-    text = simpledialog.askstring(title, prompt, parent=root)
-    root.destroy()
-    return (text or "").strip()
-
-
-def _ask_points():
-    """Up to two 'E, N, lat, long' points; none means place by coordinates."""
-    import bim
-    points = []
-    for number in (1, 2):
-        prompt = (f"The model is not in map coordinates. Point {number}:\n"
-                  "model E, model N (metres, from Revit's Spot Coordinate), Google latitude, longitude\n"
-                  + ("Cancel to skip and place it by its coordinates." if number == 1
-                     else "Cancel to use one point (model north = true north)."))
-        text = _ask_text("Load BIM — place with Google lat/long", prompt)
-        if not text:
-            break
-        points.append(bim.parse_point(text))
-    return points
+def handle_convert_bim(req):
+    """The Convert BIM Model tool: no time limit, and no calls into the map."""
+    params = req.get("params") or {}
+    path = str(params.get("ifc") or "").strip()
+    if not path:
+        raise RuntimeError("Choose an IFC file")
+    import bim_files
+    gpkg, counts, warnings = bim_files.convert(
+        path, params.get("epsg"), [params.get("point1"), params.get("point2")],
+        progress=lambda text: print(json.dumps({"progress": text}), flush=True))
+    listed = ", ".join(f"{name} {count}" for name, count in counts.items())
+    return {"messages": [f"Saved {gpkg}", listed, *warnings,
+                         "Now click BIM and choose the same IFC to load it."]}
 
 
 def handle_load_bim(req):
-    global _last_epsg
     params = req.get("params") or {}
 
     def done(text, error=False):
         _notify(text, error=error)
         return {"panel": {"items": {"action-status": {"text": text}}}}
 
-    path = params.get("path") or _pick("file", "Select the IFC exported from Revit", [("IFC files", "*.ifc")])
+    path = params.get("path") or _pick("file", "Select the IFC exported from Revit",
+                                       [("IFC or converted model", "*.ifc *.gpkg")])
     if not path:
         return {"panel": {"items": {"action-status": {"text": "Cancelled."}}}}
-    _notify(f"Processing BIM model: {os.path.basename(path)} …")
+    warnings = []
     try:
-        import bim
-        from ifc_geobim import load_model, save_geopackage
-        data = load_model(path)
-        warnings = data["warnings"]
-        crs = str(params.get("epsg") or "").strip()
-        if crs.isdigit():
-            crs = "EPSG:" + crs
-        if params.get("points") is not None:
-            points = [bim.parse_point(t) for t in str(params["points"]).split("|") if t.strip()]
-        else:
-            points = _ask_points() if bim.is_local(data) else []
-
-        control = None
-        if points:
-            crs = crs or bim.utm_for(points[0][2], points[0][3])
-            control, notes = bim.fit_points(points, crs)
-            warnings = notes + warnings
-        else:
-            crs = crs or str((data["placement"] or {}).get("crs") or "")
-            if not crs:
-                chosen = _ask_combobox("Load BIM — CRS", "Select the model's coordinate system:",
-                                       _epsg_choices(), initial=_last_epsg or "EPSG:27700")
-                crs = chosen.split("—")[0].strip() if chosen else ""
-            if not crs:
-                return {"panel": {"items": {"action-status": {"text": "Cancelled."}}}}
-            if crs.isdigit():
-                crs = "EPSG:" + crs
-        _last_epsg = crs.replace("EPSG:", "")
-
-        layers, storeys = bim.place_bim(data, crs, control)
-        stem = os.path.splitext(os.path.basename(path))[0]
-        named = {f"{stem} {name}": features for name, features in layers.items()}
-        gpkg = save_geopackage(params.get("save") or None, os.path.splitext(path)[0] + "_bim.gpkg", named, crs)
+        import bim_files
+        gpkg = path if path.lower().endswith(".gpkg") else bim_files.converted(path)
+        if not gpkg:
+            if os.path.getsize(path) > bim_files.LARGE_IFC:
+                return done("This model is too large for a button. Open the Tools pane › Plugins › "
+                            "Convert BIM Model, run it on this IFC, then click BIM again.", error=True)
+            _notify(f"Processing BIM model: {os.path.basename(path)} …")
+            gpkg, _, warnings = bim_files.convert(path, params.get("epsg"),
+                                                  str(params.get("points") or "").split("|"))
+        names, storeys, crs = bim_files.contents(gpkg)
         _call("layer.addData", {"path": gpkg})
     except Exception as exc:
         return done(f"BIM model could not be loaded: {exc}", error=True)
 
     with open(_BIM_STATE, "w", encoding="utf-8") as handle:
-        json.dump({"layers": list(named), "storeys": storeys}, handle)
+        json.dump({"layers": names, "storeys": storeys}, handle)
     steps = [("map.projection", {"type": crs})]
-    for name in named:
+    for name in names:
         steps += [("layer.extrusion", {"layer": name, "type": "field", "field": "height"}),
                   ("layer.extrusionBase", {"layer": name, "field": "base_height"})]
-    steps += [("map.setPitch", {"pitch": 55}), ("layer.zoomTo", {"layer": next(iter(named))})]
+    steps += [("map.setPitch", {"pitch": 55}), ("layer.zoomTo", {"layer": names[0]})]
     for command, arguments in steps:
         try:
             _call(command, arguments)
@@ -1904,8 +1871,7 @@ def handle_load_bim(req):
 
     for warning in warnings:
         _log(warning)
-    counts = ", ".join(f"{name} {len(features)}" for name, features in layers.items())
-    message = f"BIM loaded in {crs}: {counts}; {len(storeys)} storeys."
+    message = f"BIM loaded from {os.path.basename(gpkg)}: {len(names)} layers, {len(storeys)} storeys."
     if warnings:
         message += f" {warnings[0]}"
     return done(message)
@@ -2926,6 +2892,7 @@ HANDLERS = {
     "import-drone":      handle_import_drone,
     "load-folder":       handle_load_folder,
     "load-bim":          handle_load_bim,
+    "convert-bim":       handle_convert_bim,
     "show-storey":       handle_show_storey,
     "load-terrain":      handle_load_terrain,
     "open-terrain":      handle_open_terrain,

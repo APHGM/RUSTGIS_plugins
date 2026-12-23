@@ -62,6 +62,19 @@ class Bim(unittest.TestCase):
         points = [[0, 0, 30.93, 77.09], [10, 0, 30.94, 77.09]]
         self.assertIn("check them", bim.fit_points(points, "EPSG:32643")[1][0])
 
+    def test_tool_converts_and_button_finds_it(self):
+        import bim_files
+        folder = tempfile.mkdtemp()
+        path = os.path.join(folder, "m.ifc")
+        write_ifc(path)
+        self.assertIsNone(bim_files.converted(path))
+        steps = []
+        gpkg, counts, warnings = bim_files.convert(path, "27700", progress=steps.append)
+        self.assertEqual((counts, bim_files.converted(path)), ({"Architecture": 1}, gpkg))
+        self.assertIn("lat/long", warnings[0])
+        self.assertEqual(bim_files.contents(gpkg), (["m Architecture"], [], "EPSG:27700"))
+        self.assertTrue(steps)
+
     def test_storey_filter(self):
         self.assertEqual(bim.storey_filter(""), "")
         self.assertEqual(bim.storey_filter("Owner's floor"), "storey = 'Owner''s floor'")
